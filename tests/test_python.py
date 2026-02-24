@@ -1147,8 +1147,11 @@ def test_train_pretrained():
 
 
 def test_all_model_yamls():
-    """Test YOLO model creation for all available YAML configurations in the `cfg/models` directory."""
-    for m in (ROOT / "cfg" / "models").rglob("*.yaml"):
+    """验证 `cfg/models` 中随仓库提供的 YAML 配置。"""
+    model_dir = ROOT / "cfg" / "models"
+    for m in model_dir.rglob("*.yaml"):
+        if model_dir / "misc" in m.parents:
+            continue
         if "rtdetr" in m.name:
             if TORCH_1_11:
                 _ = RTDETR(m.name)(SOURCE, imgsz=160)

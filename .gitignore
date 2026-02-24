@@ -1,3 +1,12 @@
+key
+kernel_meta
+/extra-info/
+torch_compile_debug
+fusion_result.json
+/dev*.py
+/train*.py
+/ultralytics/cfg/models/misc/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
