@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import gc
+import itertools
 import math
 import os
 import random
@@ -38,7 +39,7 @@ from ultralytics.utils import (
     colorstr,
     cpu_threads,
 )
-from ultralytics.utils.checks import check_requirements, check_version
+from ultralytics.utils.checks import IS_ASCEND, check_requirements, check_version
 from ultralytics.utils.cpu import CPUInfo
 from ultralytics.utils.patches import torch_load
 
@@ -67,6 +68,37 @@ if WINDOWS and check_version(TORCH_VERSION, "==2.4.0"):  # reject version 2.4.0 
         "https://github.com/ultralytics/ultralytics/issues/15049"
     )
 
+_ZERO_FIRST_COUNTER = itertools.count()
+
+
+def _distributed_backend_name() -> str:
+    """Return the active distributed backend name as a lowercase string."""
+    backend = dist.get_backend()
+    backend = backend.value if hasattr(backend, "value") else str(backend)
+    return backend.lower()
+
+
+def _get_distributed_store():
+    """Return the default process-group store used for CPU-side synchronization."""
+    from torch.distributed import distributed_c10d
+
+    return distributed_c10d._get_default_store()  # noqa: SLF001
+
+
+def _store_has_key(store, key: str) -> bool:
+    """Return True if a distributed store key exists."""
+    return bool(store.check([key])) if hasattr(store, "check") else False
+
+
+def _zero_first_leader_ranks(global_rank: bool, world_size: int) -> tuple[int, ...]:
+    """Return the global ranks that are allowed to enter a zero-first block before waiters."""
+    if global_rank:
+        return (0,)
+    local_world_size = int(os.getenv("LOCAL_WORLD_SIZE", "0") or 0)
+    if local_world_size <= 0:
+        return (0,)
+    return tuple(range(0, world_size, local_world_size))
+
 
 def get_torch_device_backend(device: torch.device | str):
     """Return the PyTorch module that owns the selected device backend."""
@@ -75,16 +107,49 @@ def get_torch_device_backend(device: torch.device | str):
 
 
 @contextmanager
-def torch_distributed_zero_first(local_rank: int):
+def torch_distributed_zero_first(local_rank: int, global_rank: bool = False):
     """Ensure all processes in distributed training wait for the local master (rank 0) to complete a task first."""
     initialized = dist.is_available() and dist.is_initialized()
-    use_ids = initialized and dist.get_backend() == "nccl"
+    if not initialized or local_rank == -1:
+        yield
+        return
+
+    backend = _distributed_backend_name()
+
+    if backend.endswith("hccl"):
+        store = _get_distributed_store()
+        rank, world_size = dist.get_rank(), dist.get_world_size()
+        leader_ranks = _zero_first_leader_ranks(global_rank, world_size)
+        sequence = next(_ZERO_FIRST_COUNTER)
+        prefix = f"ultralytics/zero_first/{sequence}"
+        done_keys = [f"{prefix}/{leader_rank}/done" for leader_rank in leader_ranks]
+        error_keys = [f"{prefix}/{leader_rank}/error" for leader_rank in leader_ranks]
+        is_leader = rank == 0 if global_rank else local_rank == 0
+
+        if is_leader:
+            done_key = f"{prefix}/{rank}/done"
+            error_key = f"{prefix}/{rank}/error"
+            try:
+                yield
+            except Exception as e:
+                store.set(error_key, repr(e))
+                raise
+            finally:
+                store.set(done_key, "1")
+        else:
+            store.wait(done_keys)
+            for error_key in error_keys:
+                if _store_has_key(store, error_key):
+                    error = store.get(error_key).decode()
+                    raise RuntimeError(f"Rank 0 failed during distributed zero-first section: {error}")
+            yield
+        return
 
     if initialized and local_rank not in {-1, 0}:
-        dist.barrier(device_ids=[torch.cuda.current_device()]) if use_ids else dist.barrier()
+        dist.barrier(device_ids=[torch.cuda.current_device()]) if backend.endswith("nccl") else dist.barrier()
     yield
     if initialized and local_rank == 0:
-        dist.barrier(device_ids=[torch.cuda.current_device()]) if use_ids else dist.barrier()
+        dist.barrier(device_ids=[torch.cuda.current_device()]) if backend.endswith("nccl") else dist.barrier()
 
 
 def smart_inference_mode(mode=True):
@@ -110,7 +175,7 @@ def smart_inference_mode(mode=True):
     return decorate
 
 
-def autocast(enabled: bool | torch.dtype, device: str = "cuda"):
+def autocast(enabled: bool | torch.dtype, device: str = "auto"):
     """Get the appropriate autocast context manager based on PyTorch version and AMP setting.
 
     This function returns a context manager for automatic mixed precision (AMP) training that is compatible with both
@@ -135,9 +200,11 @@ def autocast(enabled: bool | torch.dtype, device: str = "cuda"):
     Notes:
         Uses `torch.autocast` on torch>=1.10 and the backend-specific AMP context on older releases.
     """
+    if device == "auto":
+        device = "npu" if IS_ASCEND else "cuda"
     dtype = enabled if isinstance(enabled, torch.dtype) else None
     enabled = bool(enabled)
-    if dtype is torch.bfloat16:
+    if dtype is torch.bfloat16 and device != "npu":
         bf16_supported = device == "cuda" and TORCH_1_13
         if bf16_supported:
             bf16_supported = (
@@ -168,8 +235,10 @@ def get_cpu_info():
 
 
 @functools.lru_cache
-def get_gpu_info(index):
-    """Return a string with system GPU information, e.g. 'Tesla T4, 15102MiB'."""
+def get_gpu_info(index, device_type=None):
+    """Return a string with GPU or NPU information."""
+    if (device_type or ("npu" if IS_ASCEND else "cuda")) == "npu":
+        return f"Ascend NPU: {torch.npu.get_device_name(index)}"
     properties = torch.cuda.get_device_properties(index)
     return f"{properties.name}, {properties.total_memory / (1 << 20):.0f}MiB"
 
@@ -271,11 +340,11 @@ def select_device(device="", newline=False, verbose=True):
         device(type='cpu')
 
     Notes:
-        CUDA indices are torch device indices, which reflect any externally set CUDA_VISIBLE_DEVICES. This function
-        never modifies CUDA_VISIBLE_DEVICES; an explicit single-GPU request is made the default CUDA device with
-        torch.cuda.set_device() so that indexless 'cuda' operations land on it, while default '' requests (resolved
-        to the current device) and multi-GPU requests (DDP ranks pin their own device in trainer._setup_ddp()) leave
-        the current device untouched.
+        CUDA and NPU indices are torch device indices, which reflect any externally set visibility restriction.
+        Selecting a device never modifies CUDA_VISIBLE_DEVICES or ASCEND_RT_VISIBLE_DEVICES, so a process may later
+        initialize an accelerator safely. An explicit single-device request sets the current accelerator device,
+        while default '' requests (resolved to the current device) and multi-device requests (DDP ranks pin their own
+        device in trainer._setup_ddp()) leave the current device untouched.
     """
     if isinstance(device, torch.device):
         if device.type not in {"cpu", "cuda", "npu", "xpu"}:
@@ -284,6 +353,8 @@ def select_device(device="", newline=False, verbose=True):
         return device
 
     s = f"Ultralytics {__version__} 🚀 Python-{PYTHON_VERSION} torch-{TORCH_VERSION} "
+    use_ascend = IS_ASCEND and not str(device).lower().startswith("cuda")
+    accelerator_type = "npu" if use_ascend else "cuda"
     device = parse_device(device)
 
     if device.startswith(("npu", "xpu")):
@@ -323,36 +394,46 @@ def select_device(device="", newline=False, verbose=True):
             LOGGER.info(s if newline else s.rstrip())
         return torch.device(device_type, indices[0])
 
+    env_var = "ASCEND_RT_VISIBLE_DEVICES" if use_ascend else "CUDA_VISIBLE_DEVICES"
+    is_available = torch.npu.is_available if use_ascend else torch.cuda.is_available
+    device_count = torch.npu.device_count if use_ascend else torch.cuda.device_count
+
     cpu = device == "cpu"
     mps = device in {"mps", "mps:0"}  # Apple Metal Performance Shaders (MPS)
     if not cpu and not mps and device:  # non-cpu device requested
-        valid = all(x.isdigit() and int(x) < torch.cuda.device_count() for x in device.split(","))
-        if not (torch.cuda.is_available() and valid):
+        valid = all(x.isdigit() and int(x) < device_count() for x in device.split(","))
+        if not (is_available() and valid):
             LOGGER.info(s)
             install = (
                 "See https://pytorch.org/get-started/locally/ for up-to-date torch install instructions if no "
-                "CUDA devices are seen by torch.\n"
-                if torch.cuda.device_count() == 0
+                f"{'Ascend' if use_ascend else 'CUDA'} devices are seen by torch.\n"
+                if device_count() == 0
                 else ""
             )
             raise ValueError(
-                f"Invalid CUDA 'device={device}' requested."
-                f" Use 'device=cpu' or pass valid CUDA device(s) if available,"
+                f"Invalid {'Ascend' if use_ascend else 'CUDA'} 'device={device}' requested."
+                f" Use 'device=cpu' or pass valid {'Ascend' if use_ascend else 'CUDA'} device(s) if available,"
                 f" i.e. 'device=0' or 'device=0,1,2,3' for Multi-GPU.\n"
-                f"\ntorch.cuda.is_available(): {torch.cuda.is_available()}"
-                f"\ntorch.cuda.device_count(): {torch.cuda.device_count()}"
-                f"\nos.environ['CUDA_VISIBLE_DEVICES']: {os.environ.get('CUDA_VISIBLE_DEVICES')}\n"
+                f"\ntorch.{'npu' if use_ascend else 'cuda'}.is_available(): {is_available()}"
+                f"\ntorch.{'npu' if use_ascend else 'cuda'}.device_count(): {device_count()}"
+                f"\nos.environ['{env_var}']: {os.environ.get(env_var)}\n"
                 f"{install}"
             )
 
-    if not cpu and not mps and torch.cuda.is_available():  # prefer GPU if available
-        devices = device.split(",") if device else [str(torch.cuda.current_device())]  # '' -> current default device
+    if not cpu and not mps and is_available():  # prefer GPU if available
+        if device:
+            devices = device.split(",")
+        else:
+            current_device = torch.npu.current_device if use_ascend else torch.cuda.current_device
+            devices = [str(current_device())]
         space = " " * len(s)
         for i, d in enumerate(devices):
-            s += f"{'' if i == 0 else space}CUDA:{d} ({get_gpu_info(int(d))})\n"
-        arg = f"cuda:{devices[0]}"
-        if device and len(devices) == 1:  # explicit single-GPU request only: '' never moves the current device, and
-            torch.cuda.set_device(int(devices[0]))  # multi-GPU DDP ranks each pin their own device in _setup_ddp()
+            info = get_gpu_info(int(d), accelerator_type) if IS_ASCEND and not use_ascend else get_gpu_info(int(d))
+            s += f"{'' if i == 0 else space}{'Ascend' if use_ascend else 'CUDA'}:{d} ({info})\n"
+        arg = f"{accelerator_type}:{devices[0]}"
+        if device and len(devices) == 1:
+            backend = torch.npu if use_ascend else torch.cuda
+            backend.set_device(int(devices[0]))  # multi-device DDP ranks pin their own device in _setup_ddp()
     elif mps and TORCH_2_0 and torch.backends.mps.is_available():
         # Prefer MPS if available
         s += f"MPS ({get_cpu_info()})\n"
