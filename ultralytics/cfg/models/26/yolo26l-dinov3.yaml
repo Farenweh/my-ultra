@@ -1,0 +1,31 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+# DINOv3-L/16 输出单尺度特征，适配到 YOLO26-L 的 P3、P4、P5 检测头。训练时 freeze=[0] 冻结 ViT。
+nc: 80
+end2end: True
+reg_max: 1
+scales:
+  l: [1.0, 1.0, 512]
+
+backbone:
+  - [-1, 1, DINOv3ViT, ["l"]] # 0，步长 16
+  - [-1, 1, Conv, [512, 1, 1]] # 1，P4
+  - [-1, 1, nn.Upsample, [null, 2, "nearest"]]
+  - [-1, 1, Conv, [256, 3, 1]] # 3，P3
+  - [1, 1, Conv, [512, 3, 2]]
+  - [-1, 1, SPPF, [512, 5, 3, True]]
+  - [-1, 2, C2PSA, [512]] # 6，P5
+
+head:
+  - [-1, 1, nn.Upsample, [null, 2, "nearest"]]
+  - [[-1, 1], 1, Concat, [1]]
+  - [-1, 2, C3k2, [512, True]]
+  - [-1, 1, nn.Upsample, [null, 2, "nearest"]]
+  - [[-1, 3], 1, Concat, [1]]
+  - [-1, 2, C3k2, [256, True]] # 12，P3
+  - [-1, 1, Conv, [256, 3, 2]]
+  - [[-1, 9], 1, Concat, [1]]
+  - [-1, 2, C3k2, [512, True]] # 15，P4
+  - [-1, 1, Conv, [512, 3, 2]]
+  - [[-1, 6], 1, Concat, [1]]
+  - [-1, 1, C3k2, [512, True, 0.5, True]] # 18，P5
+  - [[12, 15, 18], 1, Detect, [nc]]
