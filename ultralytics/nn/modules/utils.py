@@ -11,6 +11,33 @@ from torch import nn
 __all__ = "inverse_sigmoid", "multi_scale_deformable_attn_pytorch"
 
 
+class RGBNormalize(nn.Module):
+    """按预训练权重的通道统计量标准化 [0, 1] RGB，不改变其他分支共享的原图。"""
+
+    def __init__(self, mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)):
+        super().__init__()
+        # 常量随模型迁移设备和精度，无需给已有 state_dict 增加键。
+        self._mean, self._std = tuple(mean), tuple(std)
+        self.register_buffer("mean", torch.tensor(mean).view(3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor(std).view(3, 1, 1), persistent=False)
+
+    def _apply(self, fn, *args, **kwargs):
+        """从原始常量恢复目标精度，避免 EMA 保存为 FP16 再加载时永久舍入均值和标准差。"""
+        dtype = self.mean.dtype
+        super()._apply(fn, *args, **kwargs)
+        if self.mean.dtype != dtype:
+            self.mean = self.mean.new_tensor(self._mean).view(3, 1, 1)
+            self.std = self.std.new_tensor(self._std).view(3, 1, 1)
+        return self
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.ndim != 4 or x.shape[1] != 3:
+            raise ValueError(f"标准化要求 BCHW 三通道 RGB 输入，实际形状为 {tuple(x.shape)}")
+        if not torch.is_floating_point(x):
+            raise TypeError(f"标准化要求 [0, 1] 浮点输入，实际类型为 {x.dtype}")
+        return (x - self.mean.to(x.dtype)) / self.std.to(x.dtype)
+
+
 def _get_clones(module, n):
     """Create a list of cloned modules from the given module.
 
