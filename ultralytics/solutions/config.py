@@ -50,6 +50,7 @@ class SolutionConfig:
         conf (float): Confidence threshold for keeping predictions.
         device (str, optional): Device to run inference on (e.g., 'cpu', '0' for CUDA GPU).
         max_det (int, optional): Maximum number of detections per video frame; None uses the predict default.
+        amp (bool | str): AMP inference precision; manual quantize requires False.
         quantize (int | str | None): Inference precision, e.g. 16 (FP16). Only PyTorch and TorchScript models compute in
             it, and only off CPU; elsewhere the artifact and runtime decide, though 16 rounds OpenVINO inputs. Replaces
             the deprecated half flag.
@@ -102,6 +103,7 @@ class SolutionConfig:
     conf: float = 0.25
     device: str | None = None
     max_det: int | None = None
+    amp: bool | str = True
     quantize: int | str | None = None
     imgsz: int = 640
     tracker: str | None = DEFAULT_CFG.tracker

@@ -73,7 +73,13 @@ from ultralytics.utils import (
 )
 from ultralytics.utils.checks import check_imgsz, check_imshow
 from ultralytics.utils.plotting import class_activation_map
-from ultralytics.utils.torch_utils import attempt_compile, smart_inference_mode
+from ultralytics.utils.torch_utils import (
+    attempt_compile,
+    autocast,
+    is_qat,
+    resolve_amp_dtype,
+    smart_inference_mode,
+)
 
 STREAM_WARNING = """
 Inference results will accumulate in RAM unless `stream=True` is passed, which can cause out-of-memory errors for large
@@ -192,20 +198,22 @@ class BasePredictor:
         self.transforms = None
         self.callbacks = _callbacks or callbacks.get_default_callbacks()
         self.txt_path = None
+        self.amp_enabled = False
+        self.amp_dtype = torch.float16
         self._lock = threading.Lock()  # for automatic thread-safe inference
         callbacks.add_integration_callbacks(self)
 
     def _normalize_batch(self, im: torch.Tensor) -> torch.Tensor:
         """Convert a BHWC uint8 batch to the normalized BCHW RGB batch the model expects, on its device."""
         im = im.to(self.device).permute(0, 3, 1, 2)  # transfer as uint8, then reorder on device, (n, 3, h, w)
-        dtype = torch.half if self.model.fp16 else torch.float
-        if self.device.type == "cuda":  # flip the strided view, then one kernel writes the dense fp16/32 batch
+        dtype = self.model.dtype
+        if self.device.type == "cuda":  # 翻转后直接写入指定精度的连续张量
             im = im.flip(1) if im.shape[1] == 3 else im  # BGR to RGB
             return torch.div(im, 255, out=torch.empty(im.shape, dtype=dtype, device=self.device))
         im = im.contiguous()  # dense first for a faster flip on CPU
         if im.shape[1] == 3:
             im = im.flip(1)  # BGR to RGB
-        return im.to(dtype).div_(255)  # uint8 to fp16/32, 0 - 255 to 0.0 - 1.0
+        return im.to(dtype).div_(255)  # 转为模型输入精度并归一化到 0.0–1.0
 
     def preprocess(self, im: torch.Tensor | list[np.ndarray]) -> torch.Tensor:
         """Prepare input image before inference.
@@ -224,7 +232,7 @@ class BasePredictor:
             im = torch.from_numpy(im[0]).unsqueeze(0) if len(im) == 1 else torch.from_numpy(np.stack(im))
             im = self._normalize_batch(im)
         else:
-            im = im.to(self.device, torch.float16 if self.model.fp16 else torch.float32)  # already 0-1, MPS no fp64
+            im = im.to(self.device, dtype=self.model.dtype)  # already 0.0 - 1.0, no division
         return im
 
     def _preprocess_tiles(self, im0s: list[np.ndarray], batch, windows: list, last: bool, cache: dict) -> torch.Tensor:
@@ -467,12 +475,14 @@ class BasePredictor:
                         im = self._preprocess_tiles(im0s, *tile_context) if tile_context else self.preprocess(im0s)
 
                     if not self.done_warmup:
-                        self.model.warmup(im=im)
+                        with autocast(self.amp_enabled, device=self.device.type, dtype=self.amp_dtype):
+                            self.model.warmup(im=im)
                         self.done_warmup = True
 
                     # Inference
                     with profilers[1]:
-                        preds = self.inference(im, *args, **kwargs)
+                        with autocast(self.amp_enabled, device=self.device.type, dtype=self.amp_dtype):
+                            preds = self.inference(im, *args, **kwargs)
                         if self.args.embed and not isinstance(self.args.embed, int):  # an int keeps the predictions
                             yield from [preds] if isinstance(preds, torch.Tensor) else preds  # yield embed tensors
                             continue
@@ -582,6 +592,7 @@ class BasePredictor:
             data=self.args.data,
             fp16=self.args.quantize == 16,
             channels_last=self.args.channels_last,
+            bf16=self.args.quantize == "bf16",
             fuse=True,
             verbose=verbose,
             end2end=self.args.nms is False,
@@ -590,6 +601,17 @@ class BasePredictor:
         self.device = self.model.device  # update device
         if self.device.type == "cpu" and self.model.format in {"onnx", "openvino"}:
             torch.set_num_threads(min(2, torch.get_num_threads()))  # pre/postprocess only; idle OpenMP threads spin
+        if self.model.format == "pt" and self.args.quantize not in {None, 16, "bf16", 32} and not (
+            self.args.quantize == 8 and is_qat(self.model.model)
+        ):
+            raise ValueError(
+                f"quantize={self.args.quantize!r} is not a native PyTorch runtime precision; "
+                "use 16, 'bf16', 32, or an already-quantized exported backend."
+            )
+        requested_amp_dtype = resolve_amp_dtype(self.args.amp)
+        self.amp_enabled = requested_amp_dtype is not None and self.model.format == "pt"
+        self.amp_dtype = requested_amp_dtype or torch.float16
+        self.done_warmup = False
         self.model.eval()
         self.model = attempt_compile(self.model, device=self.device, mode=self.args.compile)
 

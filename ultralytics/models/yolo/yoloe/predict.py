@@ -6,6 +6,7 @@ import torch
 from ultralytics.data.augment import LoadVisualPrompt
 from ultralytics.models.yolo.detect import DetectionPredictor
 from ultralytics.models.yolo.segment import SegmentationPredictor
+from ultralytics.utils.torch_utils import autocast
 
 
 class YOLOEVPDetectPredictor(DetectionPredictor):
@@ -71,7 +72,8 @@ class YOLOEVPDetectPredictor(DetectionPredictor):
             images = batch[1]
             im = super().preprocess(images)
             visuals = self._prompts_to_tensor(im, images)
-            embeddings = self.model(im, vpe=visuals, return_vpe=True)
+            with autocast(self.amp_enabled, device=self.device.type, dtype=self.amp_dtype):
+                embeddings = self.model(im, vpe=visuals, return_vpe=True)
         for tile_batch, snapshot, context in super()._batch_tiles(batch, dataset):
             if context is not None:
                 self.visuals = embeddings[[i for i, _ in context[1]]]
@@ -94,7 +96,7 @@ class YOLOEVPDetectPredictor(DetectionPredictor):
                 self._process_single_image(dst_shape, src, category[i], bboxes[i]) for i, src in enumerate(src_shapes)
             ]
         prompts = torch.nn.utils.rnn.pad_sequence(visuals, batch_first=True).to(self.device)  # (B, N, H, W)
-        return prompts.half() if self.model.fp16 else prompts.float()
+        return prompts.to(dtype=self.model.dtype)
 
     def _process_single_image(self, dst_shape, src_shape, category, bboxes=None, masks=None):
         """Resize one image's prompts and generate its visuals."""
@@ -129,7 +131,8 @@ class YOLOEVPDetectPredictor(DetectionPredictor):
         for _, im0s, _ in self.dataset:
             im = super().preprocess(im0s)
             visuals = self._prompts_to_tensor(im, im0s)
-            return self.model(im, vpe=visuals, return_vpe=True)
+            with autocast(self.amp_enabled, device=self.device.type, dtype=self.amp_dtype):
+                return self.model(im, vpe=visuals, return_vpe=True)
 
 
 class YOLOEVPSegPredictor(YOLOEVPDetectPredictor, SegmentationPredictor):
