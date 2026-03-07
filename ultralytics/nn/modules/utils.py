@@ -7,9 +7,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+from ultralytics.utils.checks import IS_ASCEND
 
 __all__ = "inverse_sigmoid", "multi_scale_deformable_attn_pytorch"
-
 
 def _get_clones(module, n):
     """Create a list of cloned modules from the given module.
@@ -82,8 +82,9 @@ def multi_scale_deformable_attn_pytorch(
     value_spatial_shapes: list,
     sampling_locations: torch.Tensor,
     attention_weights: torch.Tensor,
+    _fastpath_cache: dict | None = None,
 ) -> torch.Tensor:
-    """Implement multi-scale deformable attention in PyTorch.
+    """统一执行可变形注意力，单尺度和多尺度共享同一入口。
 
     Folds the (num_levels, num_points) axes into a single num_total_points axis so every traced tensor stays at rank <=
     5, the maximum rank supported by CoreML's MIL converter. Numerically equivalent to the rank-6 reference
@@ -96,6 +97,7 @@ def multi_scale_deformable_attn_pytorch(
             num_points, 2).
         attention_weights (torch.Tensor): Attention weights with shape (bs, num_queries, num_heads, num_levels *
             num_points).
+        _fastpath_cache (dict, optional): Private per-MSDeformAttn metadata cache.
 
     Returns:
         (torch.Tensor): Output tensor with shape (bs, num_queries, num_heads * embed_dims).
@@ -105,7 +107,22 @@ def multi_scale_deformable_attn_pytorch(
     """
     bs, _, num_heads, embed_dims = value.shape
     _, num_queries, _, num_total_points, _ = sampling_locations.shape
-    num_points = num_total_points // len(value_spatial_shapes)
+    num_levels = len(value_spatial_shapes)
+    if num_levels == 0 or num_total_points == 0:
+        raise ValueError("MSDA 至少需要一个特征尺度和一个采样点。")
+    if num_total_points % num_levels:
+        raise ValueError(f"num_total_points={num_total_points} must be divisible by num_levels={num_levels}.")
+    num_points = num_total_points // num_levels
+    if IS_ASCEND and value.device.type == "npu":
+        from mmcv.ops import multi_scale_deformable_attn_npu
+
+        return multi_scale_deformable_attn_npu(
+            value,
+            value_spatial_shapes,
+            sampling_locations.reshape(bs, num_queries, num_heads, num_levels, num_points, 2),
+            attention_weights.reshape(bs, num_queries, num_heads, num_levels, num_points),
+            metadata_cache=_fastpath_cache,
+        )
 
     # (bs, num_keys, num_heads, embed_dims) -> tuple of (bs*num_heads, embed_dims, H*W) per level
     value_list = value.permute(0, 2, 3, 1).flatten(0, 1).split([h * w for h, w in value_spatial_shapes], dim=-1)
@@ -124,4 +141,5 @@ def multi_scale_deformable_attn_pytorch(
         .sum(-1)
         .view(bs, num_heads * embed_dims, num_queries)
     )
-    return output.transpose(1, 2).contiguous()
+    output = output.transpose(1, 2).contiguous()
+    return output
