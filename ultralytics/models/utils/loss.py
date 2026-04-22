@@ -117,14 +117,13 @@ class DETRLoss(nn.Module):
         return {name_class: loss_cls.squeeze() * self.loss_gain["class"]}
 
     def _get_loss_bbox(
-        self, pred_bboxes: torch.Tensor, gt_bboxes: torch.Tensor, num_gts: int, postfix: str = ""
+        self, pred_bboxes: torch.Tensor, gt_bboxes: torch.Tensor, postfix: str = ""
     ) -> dict[str, torch.Tensor]:
         """Compute bounding box and GIoU losses for predicted and ground truth bounding boxes.
 
         Args:
             pred_bboxes (torch.Tensor): Predicted bounding boxes with shape (N, 4).
             gt_bboxes (torch.Tensor): Ground truth bounding boxes with shape (N, 4).
-            num_gts (int): Number of ground truth objects.
             postfix (str, optional): String to append to the loss names for identification in multi-loss scenarios.
 
         Returns:
@@ -146,11 +145,310 @@ class DETRLoss(nn.Module):
             loss[name_giou] = pred_bboxes[..., :0].sum()
             return loss
 
-        loss[name_bbox] = self.loss_gain["bbox"] * F.l1_loss(pred_bboxes, gt_bboxes, reduction="sum") / num_gts
+        loss[name_bbox] = self.loss_gain["bbox"] * F.l1_loss(pred_bboxes, gt_bboxes, reduction="sum") / len(gt_bboxes)
         loss[name_giou] = 1.0 - bbox_iou(pred_bboxes, gt_bboxes, xywh=True, GIoU=True)
-        loss[name_giou] = loss[name_giou].sum() / num_gts
+        loss[name_giou] = loss[name_giou].sum() / len(gt_bboxes)
         loss[name_giou] = self.loss_gain["giou"] * loss[name_giou]
         return {k: v.squeeze() for k, v in loss.items()}
+
+    def _get_loss_aux(
+        self,
+        pred_bboxes: torch.Tensor,
+        pred_scores: torch.Tensor,
+        gt_bboxes: torch.Tensor,
+        gt_cls: torch.Tensor,
+        gt_groups: list[int],
+        match_indices: list[tuple] | None = None,
+        postfix: str = "",
+    ) -> dict[str, torch.Tensor]:
+        """Get auxiliary losses for intermediate decoder layers.
+
+        Args:
+            pred_bboxes (torch.Tensor): Predicted bounding boxes from auxiliary layers.
+            pred_scores (torch.Tensor): Predicted scores from auxiliary layers.
+            gt_bboxes (torch.Tensor): Ground truth bounding boxes.
+            gt_cls (torch.Tensor): Ground truth classes.
+            gt_groups (list[int]): Number of ground truths per image.
+            match_indices (list[tuple], optional): Pre-computed matching indices.
+            postfix (str, optional): String to append to loss names.
+
+        Returns:
+            (dict[str, torch.Tensor]): Dictionary of auxiliary losses.
+        """
+        loss = torch.zeros(3, device=pred_bboxes.device)  # class, bbox, giou
+        if match_indices is None and self.use_uni_match:
+            match_indices = self.matcher(
+                pred_bboxes[self.uni_match_ind],
+                pred_scores[self.uni_match_ind],
+                gt_bboxes,
+                gt_cls,
+                gt_groups,
+            )
+        for aux_bboxes, aux_scores in zip(pred_bboxes, pred_scores):
+            loss_ = self._get_loss(
+                aux_bboxes, aux_scores, gt_bboxes, gt_cls, gt_groups, postfix=postfix, match_indices=match_indices
+            )
+            loss[0].add_(loss_[f"loss_class{postfix}"])
+            loss[1].add_(loss_[f"loss_bbox{postfix}"])
+            loss[2].add_(loss_[f"loss_giou{postfix}"])
+
+        return {
+            f"loss_class_aux{postfix}": loss[0],
+            f"loss_bbox_aux{postfix}": loss[1],
+            f"loss_giou_aux{postfix}": loss[2],
+        }
+
+    def _collect_match_indices_serial(
+        self,
+        pred_bboxes: torch.Tensor,
+        pred_scores: torch.Tensor,
+        gt_bboxes: torch.Tensor,
+        gt_cls: torch.Tensor,
+        gt_groups: list[int],
+        match_indices: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+    ) -> list[list[tuple[torch.Tensor, torch.Tensor]]]:
+        """逐层收集检测框匹配，沿用当前 HungarianMatcher 的纯检测接口。"""
+        num_layers = int(pred_bboxes.shape[0])
+        if num_layers == 0:
+            return []
+
+        if match_indices is not None:
+            return [match_indices for _ in range(num_layers)]
+
+        layer_match_indices: list[list[tuple[torch.Tensor, torch.Tensor]] | None] = [None] * num_layers
+        aux_layers = num_layers - 1
+
+        if aux_layers > 0 and self.aux_loss:
+            if self.use_uni_match:
+                uni_layer = max(0, min(self.uni_match_ind, aux_layers - 1))
+                shared_indices = self.matcher(
+                    pred_bboxes[uni_layer], pred_scores[uni_layer], gt_bboxes, gt_cls, gt_groups
+                )
+                for i in range(aux_layers):
+                    layer_match_indices[i] = shared_indices
+            else:
+                for i in range(aux_layers):
+                    layer_match_indices[i] = self.matcher(
+                        pred_bboxes[i], pred_scores[i], gt_bboxes, gt_cls, gt_groups
+                    )
+
+        layer_match_indices[-1] = self.matcher(
+            pred_bboxes[-1], pred_scores[-1], gt_bboxes, gt_cls, gt_groups
+        )
+        return [m for m in layer_match_indices if m is not None]
+
+    def _pack_layer_indices(
+        self, layer_match_indices: list[list[tuple[torch.Tensor, torch.Tensor]]]
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
+        """Pack per-layer match indices into [L, M] tensors for batched gather."""
+        if not layer_match_indices:
+            return None
+
+        batch_idx_layers: list[torch.Tensor] = []
+        src_idx_layers: list[torch.Tensor] = []
+        gt_idx_layers: list[torch.Tensor] = []
+        match_size: int | None = None
+        index_device: torch.device | None = None
+
+        for match_indices in layer_match_indices:
+            (batch_idx, src_idx), gt_idx = self._get_index(match_indices)
+            current_size = int(batch_idx.numel())
+            if match_size is None:
+                match_size = current_size
+                index_device = batch_idx.device
+            elif current_size != match_size:
+                return None
+
+            if index_device is not None:
+                batch_idx = batch_idx.to(index_device)
+                src_idx = src_idx.to(index_device)
+                gt_idx = gt_idx.to(index_device)
+            batch_idx_layers.append(batch_idx)
+            src_idx_layers.append(src_idx)
+            gt_idx_layers.append(gt_idx)
+
+        return torch.stack(batch_idx_layers, dim=0), torch.stack(src_idx_layers, dim=0), torch.stack(gt_idx_layers, dim=0)
+
+    def _forward_group_legacy(
+        self,
+        pred_bboxes: torch.Tensor,
+        pred_scores: torch.Tensor,
+        batch: dict[str, Any],
+        postfix: str = "",
+        match_indices: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+        layer_match_indices: list[list[tuple[torch.Tensor, torch.Tensor]]] | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Legacy per-layer loss implementation used for fallback and equivalence checks."""
+        gt_cls, gt_bboxes, gt_groups = batch["cls"], batch["bboxes"], batch["gt_groups"]
+
+        if layer_match_indices is None:
+            total_loss = self._get_loss(
+                pred_bboxes[-1], pred_scores[-1], gt_bboxes, gt_cls, gt_groups, postfix=postfix, match_indices=match_indices
+            )
+            if self.aux_loss:
+                total_loss.update(
+                    self._get_loss_aux(
+                        pred_bboxes[:-1], pred_scores[:-1], gt_bboxes, gt_cls, gt_groups, match_indices, postfix
+                    )
+                )
+            return total_loss
+
+        num_layers = int(pred_bboxes.shape[0])
+        if len(layer_match_indices) != num_layers:
+            return self._forward_group_legacy(pred_bboxes, pred_scores, batch, postfix=postfix, match_indices=match_indices)
+
+        total_loss = self._get_loss(
+            pred_bboxes[-1],
+            pred_scores[-1],
+            gt_bboxes,
+            gt_cls,
+            gt_groups,
+            postfix=postfix,
+            match_indices=layer_match_indices[-1],
+        )
+        if self.aux_loss:
+            aux = pred_scores.new_zeros(3)
+            for i in range(max(num_layers - 1, 0)):
+                loss_i = self._get_loss(
+                    pred_bboxes[i],
+                    pred_scores[i],
+                    gt_bboxes,
+                    gt_cls,
+                    gt_groups,
+                    postfix=postfix,
+                    match_indices=layer_match_indices[i],
+                )
+                aux[0] += loss_i[f"loss_class{postfix}"]
+                aux[1] += loss_i[f"loss_bbox{postfix}"]
+                aux[2] += loss_i[f"loss_giou{postfix}"]
+            total_loss.update(
+                {
+                    f"loss_class_aux{postfix}": aux[0],
+                    f"loss_bbox_aux{postfix}": aux[1],
+                    f"loss_giou_aux{postfix}": aux[2],
+                }
+            )
+        return total_loss
+
+    def _forward_group_batched(
+        self,
+        pred_bboxes: torch.Tensor,
+        pred_scores: torch.Tensor,
+        batch: dict[str, Any],
+        postfix: str,
+        layer_match_indices: list[list[tuple[torch.Tensor, torch.Tensor]]],
+    ) -> dict[str, torch.Tensor]:
+        """Batched tensor loss path with serial Hungarian indices."""
+        if len(layer_match_indices) != int(pred_bboxes.shape[0]):
+            return self._forward_group_legacy(
+                pred_bboxes, pred_scores, batch, postfix=postfix, layer_match_indices=layer_match_indices
+            )
+
+        packed_indices = self._pack_layer_indices(layer_match_indices)
+        if packed_indices is None:
+            return self._forward_group_legacy(
+                pred_bboxes, pred_scores, batch, postfix=postfix, layer_match_indices=layer_match_indices
+            )
+
+        gt_cls, gt_bboxes = batch["cls"], batch["bboxes"]
+        num_layers, bs, nq = pred_scores.shape[:3]
+        batch_idx, src_idx, gt_idx = packed_indices
+        match_count = int(batch_idx.shape[1])
+
+        if batch_idx.device != pred_bboxes.device:
+            batch_idx = batch_idx.to(pred_bboxes.device)
+            src_idx = src_idx.to(pred_bboxes.device)
+        gt_idx_box = gt_idx.to(gt_bboxes.device)
+        gt_idx_cls = gt_idx.to(gt_cls.device)
+
+        layer_idx = torch.arange(num_layers, device=pred_bboxes.device, dtype=torch.long).unsqueeze(1).expand(-1, match_count)
+
+        if match_count > 0:
+            pred_match = pred_bboxes[layer_idx, batch_idx, src_idx]
+            gt_match = gt_bboxes[gt_idx_box].to(pred_match.device)
+            iou_match = bbox_iou(pred_match.detach(), gt_match, xywh=True).squeeze(-1)
+        else:
+            pred_match = pred_bboxes.new_zeros((num_layers, 0, 4))
+            gt_match = pred_match
+            iou_match = pred_scores.new_zeros((num_layers, 0))
+
+        if self.fl and match_count > 0 and self.vfl:
+            pred_float = pred_scores.float()
+            pred_prob = pred_float.sigmoid()
+
+            # VFL normalizes by the number of matched targets, so use the all-negative loss as a base term and
+            # correct only the matched positive class locations. This avoids building dense one-hot targets.
+            neg_loss = F.softplus(pred_float) * (self.vfl.alpha * pred_prob.pow(self.vfl.gamma))
+            loss_cls_layer = neg_loss.sum((1, 2, 3))
+
+            target_cls = gt_cls[gt_idx_cls]
+            if target_cls.device != pred_scores.device:
+                target_cls = target_cls.to(pred_scores.device)
+            pred_pos = pred_float[layer_idx, batch_idx, src_idx, target_cls]
+            pos_score = iou_match.to(pred_float.dtype)
+            neg_pos_loss = F.softplus(pred_pos) * (self.vfl.alpha * pred_pos.sigmoid().pow(self.vfl.gamma))
+            pos_loss = (F.softplus(pred_pos) - pred_pos * pos_score) * pos_score
+            loss_cls_layer = (loss_cls_layer + (pos_loss - neg_pos_loss).sum(1)) / match_count
+        else:
+            targets = torch.full((num_layers, bs, nq), self.nc, dtype=gt_cls.dtype, device=pred_scores.device)
+            if match_count > 0:
+                targets[layer_idx, batch_idx, src_idx] = gt_cls[gt_idx_cls]
+
+            gt_score_map = pred_scores.new_zeros((num_layers, bs, nq))
+            if match_count > 0:
+                gt_score_map[layer_idx, batch_idx, src_idx] = iou_match.to(gt_score_map.dtype)
+
+            one_hot = torch.zeros((num_layers, bs, nq, self.nc + 1), dtype=torch.int64, device=pred_scores.device)
+            one_hot.scatter_(3, targets.unsqueeze(-1), 1)
+            one_hot = one_hot[..., :-1]
+            gt_scores = gt_score_map.unsqueeze(-1) * one_hot
+
+            if self.fl:
+                label_float = one_hot.float()
+                pred_prob = pred_scores.sigmoid()
+                p_t = label_float * pred_prob + (1 - label_float) * (1 - pred_prob)
+                modulating_factor = (1.0 - p_t) ** self.fl.gamma
+                loss_cls_layer = F.binary_cross_entropy_with_logits(pred_scores, label_float, reduction="none")
+                loss_cls_layer *= modulating_factor
+                if (self.fl.alpha > 0).any():
+                    alpha = self.fl.alpha.to(device=pred_scores.device, dtype=pred_scores.dtype)
+                    alpha_factor = label_float * alpha + (1 - label_float) * (1 - alpha)
+                    loss_cls_layer *= alpha_factor
+                loss_cls_layer = loss_cls_layer.mean(2).sum((1, 2))
+                loss_cls_layer /= max(match_count, 1) / nq
+            else:
+                loss_cls_layer = F.binary_cross_entropy_with_logits(pred_scores, gt_scores, reduction="none").mean(2).sum((1, 2))
+        loss_cls_layer = loss_cls_layer * self.loss_gain["class"]
+
+        if match_count > 0:
+            loss_bbox_layer = self.loss_gain["bbox"] * F.l1_loss(pred_match, gt_match, reduction="none").sum((1, 2)) / match_count
+            loss_giou_layer = 1.0 - bbox_iou(pred_match, gt_match, xywh=True, GIoU=True).squeeze(-1)
+            loss_giou_layer = self.loss_gain["giou"] * (loss_giou_layer.sum(1) / match_count)
+        else:
+            # 空切片求和保留回归分支的零梯度，同时避免非有限预测参与数值计算。
+            loss_bbox_layer = pred_bboxes[..., :0].sum((1, 2, 3))
+            loss_giou_layer = pred_bboxes[..., :0].sum((1, 2, 3))
+
+        total_loss = {
+            f"loss_class{postfix}": loss_cls_layer[-1].squeeze(),
+            f"loss_bbox{postfix}": loss_bbox_layer[-1].squeeze(),
+            f"loss_giou{postfix}": loss_giou_layer[-1].squeeze(),
+        }
+        if self.aux_loss:
+            total_loss.update(
+                {
+                    f"loss_class_aux{postfix}": loss_cls_layer[:-1].sum() if num_layers > 1 else loss_cls_layer.new_tensor(0.0),
+                    f"loss_bbox_aux{postfix}": loss_bbox_layer[:-1].sum() if num_layers > 1 else loss_bbox_layer.new_tensor(0.0),
+                    f"loss_giou_aux{postfix}": loss_giou_layer[:-1].sum() if num_layers > 1 else loss_giou_layer.new_tensor(0.0),
+                }
+            )
+
+        if getattr(self, "_enable_loss_finite_guard", False):
+            if not all(torch.isfinite(v).all() for v in total_loss.values()):
+                return self._forward_group_legacy(
+                    pred_bboxes, pred_scores, batch, postfix=postfix, layer_match_indices=layer_match_indices
+                )
+        return total_loss
 
     @staticmethod
     def _get_index(match_indices: list[tuple]) -> tuple[tuple[torch.Tensor, torch.Tensor], torch.Tensor]:
@@ -163,9 +461,15 @@ class DETRLoss(nn.Module):
             batch_idx (tuple[torch.Tensor, torch.Tensor]): Tuple containing (batch_idx, src_idx).
             dst_idx (torch.Tensor): Destination indices.
         """
-        batch_idx = torch.cat([torch.full_like(src, i) for i, (src, _) in enumerate(match_indices)])
-        src_idx = torch.cat([src for (src, _) in match_indices])
-        dst_idx = torch.cat([dst for (_, dst) in match_indices])
+        non_empty = [(src, dst) for src, dst in match_indices if src.numel() > 0]
+        if not non_empty:
+            empty = torch.empty(0, dtype=torch.long)
+            return (empty, empty), empty
+
+        src_idx = torch.cat([src for src, _ in non_empty])
+        dst_idx = torch.cat([dst for _, dst in non_empty])
+        lengths = torch.as_tensor([src.numel() for src, _ in match_indices], dtype=torch.long, device=src_idx.device)
+        batch_idx = torch.repeat_interleave(torch.arange(len(match_indices), device=src_idx.device), lengths)
         return (batch_idx, src_idx), dst_idx
 
     def _get_loss(
@@ -178,11 +482,11 @@ class DETRLoss(nn.Module):
         postfix: str = "",
         match_indices: list[tuple] | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Calculate losses summed over prediction layers.
+        """Calculate losses for a single prediction layer.
 
         Args:
-            pred_bboxes (torch.Tensor): Predicted bounding boxes, shape (L, B, N, 4).
-            pred_scores (torch.Tensor): Predicted class scores, shape (L, B, N, C).
+            pred_bboxes (torch.Tensor): Predicted bounding boxes.
+            pred_scores (torch.Tensor): Predicted class scores.
             gt_bboxes (torch.Tensor): Ground truth bounding boxes.
             gt_cls (torch.Tensor): Ground truth classes.
             gt_groups (list[int]): Number of ground truths per image.
@@ -192,15 +496,11 @@ class DETRLoss(nn.Module):
         Returns:
             (dict[str, torch.Tensor]): Dictionary of losses.
         """
-        match_indices = [
-            m
-            for bboxes, scores in zip(pred_bboxes, pred_scores)
-            for m in match_indices or self.matcher(bboxes, scores, gt_bboxes, gt_cls, gt_groups)
-        ]
+        if match_indices is None:
+            match_indices = self.matcher(pred_bboxes, pred_scores, gt_bboxes, gt_cls, gt_groups)
+
         idx, gt_idx = self._get_index(match_indices)
-        num_gts = len(gt_idx) // len(pred_bboxes)  # per layer
-        pred_scores = pred_scores.flatten(0, 1)
-        pred_bboxes, gt_bboxes = pred_bboxes.flatten(0, 1)[idx], gt_bboxes[gt_idx]
+        pred_bboxes, gt_bboxes = pred_bboxes[idx], gt_bboxes[gt_idx]
 
         bs, nq = pred_scores.shape[:2]
         targets = torch.full((bs, nq), self.nc, device=pred_scores.device, dtype=gt_cls.dtype)
@@ -211,8 +511,8 @@ class DETRLoss(nn.Module):
             gt_scores[idx] = bbox_iou(pred_bboxes.detach(), gt_bboxes, xywh=True).squeeze(-1)
 
         return {
-            **self._get_loss_class(pred_scores, targets, gt_scores, num_gts, postfix),
-            **self._get_loss_bbox(pred_bboxes, gt_bboxes, num_gts, postfix),
+            **self._get_loss_class(pred_scores, targets, gt_scores, len(gt_bboxes), postfix),
+            **self._get_loss_bbox(pred_bboxes, gt_bboxes, postfix),
         }
 
     def forward(
@@ -241,21 +541,18 @@ class DETRLoss(nn.Module):
         """
         self.device = pred_bboxes.device
         gt_cls, gt_bboxes, gt_groups = batch["cls"], batch["bboxes"], batch["gt_groups"]
+        group_bboxes = pred_bboxes if self.aux_loss else pred_bboxes[-1:]
+        group_scores = pred_scores if self.aux_loss else pred_scores[-1:]
 
-        total_loss = self._get_loss(
-            pred_bboxes[-1:], pred_scores[-1:], gt_bboxes, gt_cls, gt_groups, postfix, match_indices
-        )
-
-        if self.aux_loss and len(pred_bboxes) > 1:
-            pred_bboxes, pred_scores = pred_bboxes[:-1], pred_scores[:-1]
-            if match_indices is None and self.use_uni_match:
-                i = self.uni_match_ind
-                match_indices = self.matcher(pred_bboxes[i], pred_scores[i], gt_bboxes, gt_cls, gt_groups)
-            total_loss.update(
-                self._get_loss(pred_bboxes, pred_scores, gt_bboxes, gt_cls, gt_groups, f"_aux{postfix}", match_indices)
+        if getattr(self, "_use_legacy_loss", False):
+            return self._forward_group_legacy(
+                group_bboxes, group_scores, batch, postfix=postfix, match_indices=match_indices
             )
 
-        return total_loss
+        layer_match_indices = self._collect_match_indices_serial(
+            group_bboxes, group_scores, gt_bboxes, gt_cls, gt_groups, match_indices=match_indices
+        )
+        return self._forward_group_batched(group_bboxes, group_scores, batch, postfix, layer_match_indices)
 
 
 class RTDETRDetectionLoss(DETRLoss):
@@ -296,8 +593,13 @@ class RTDETRDetectionLoss(DETRLoss):
             # Get the match indices for denoising
             match_indices = self.get_dn_match_indices(dn_pos_idx, dn_num_group, dn_meta["dn_gt_idx"])
 
-            # Compute the denoising training loss
-            dn_loss = super().forward(dn_bboxes, dn_scores, batch, postfix="_dn", match_indices=match_indices)
+            if getattr(self, "_use_legacy_loss", False):
+                dn_loss = self._forward_group_legacy(
+                    dn_bboxes, dn_scores, batch, postfix="_dn", match_indices=match_indices
+                )
+            else:
+                layer_match_indices = [match_indices for _ in range(int(dn_bboxes.shape[0]))]
+                dn_loss = self._forward_group_batched(dn_bboxes, dn_scores, batch, "_dn", layer_match_indices)
             total_loss.update(dn_loss)
         else:
             # If no denoising metadata is provided, set denoising loss to zero
