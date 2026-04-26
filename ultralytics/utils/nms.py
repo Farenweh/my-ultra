@@ -22,7 +22,7 @@ def non_max_suppression(
     multi_label: bool = False,
     max_det: int = PREDICT_MAX_DET,
     nc: int = 0,  # number of classes (optional)
-    max_time_img: float = 0.05,
+    max_time_img: float | None = 0.05,
     max_nms: int = 30000,
     max_wh: int = 7680,
     rotated: bool = False,
@@ -48,7 +48,7 @@ def non_max_suppression(
         max_det (int): Maximum number of detections to keep per image.
         nc (int): Number of classes; channels after 4 + nc are treated as extra channels. If 0, inferred as
             prediction.shape[1] - 4.
-        max_time_img (float): Maximum time in seconds for processing one image.
+        max_time_img (float | None): Maximum time in seconds for processing one image, or None for no time limit.
         max_nms (int): Maximum number of boxes for NMS.
         max_wh (int): Per-class coordinate offset in pixels used to separate classes for class-aware NMS.
         rotated (bool): Whether to handle Oriented Bounding Boxes (OBB).
@@ -88,7 +88,7 @@ def non_max_suppression(
 
     # Settings
     # min_wh = 2  # (pixels) minimum box width and height
-    time_limit = 2.0 + max_time_img * bs  # seconds to quit after
+    time_limit = float("inf") if max_time_img is None else 2.0 + max_time_img * bs  # seconds to quit after
     multi_label &= nc > 1  # multiple labels per box (adds 0.5ms/img)
 
     # Gather the candidates of every image at once: one device sync per batch instead of one or two per image
@@ -154,7 +154,7 @@ def nms_boxes(boxes: torch.Tensor, scores: torch.Tensor, iou: float, rotated: bo
     """Suppress boxes already offset by class, with torchvision's kernel only for sets large enough to need it."""
     if rotated:
         return TorchNMS.fast_nms(boxes, scores, iou, iou_func=batch_probiou)
-    if len(boxes) > TORCHVISION_NMS_MIN and boxes.device.type != "xpu":  # torchvision has no XPU kernel
+    if len(boxes) > TORCHVISION_NMS_MIN and boxes.device.type not in {"xpu", "npu"}:
         import torchvision
 
         return torchvision.ops.nms(boxes, scores, iou)
@@ -244,6 +244,18 @@ class TorchNMS:
             >>> scores = torch.tensor([0.9, 0.8])
             >>> keep = TorchNMS.nms(boxes, scores, 0.5)
         """
+        if boxes.numel() == 0:
+            return torch.empty((0,), dtype=torch.int64, device=boxes.device)
+
+        if boxes.device.type == "npu":
+            # torchvision has no maintained NPU kernel. Pack the filtered candidates into one D2H transfer, run its
+            # exact and maintained CPU kernel, then return only the small index tensor to the originating NPU.
+            import torchvision  # scope as slow import
+
+            packed = torch.cat((boxes, scores[:, None]), dim=1).to(device="cpu", dtype=torch.float32)
+            keep = torchvision.ops.nms(packed[:, :4], packed[:, 4], iou_threshold)
+            return keep.to(boxes.device)
+
         f64 = boxes.dtype == torch.float64  # torchvision accumulates in float64 for float64 boxes, otherwise float32
         dtype = torch.float64 if f64 or scores.dtype == torch.float64 else torch.float32  # sort at score precision
         x = torch.cat((boxes.to(dtype), scores[:, None].to(dtype)), 1).detach().cpu().numpy()
