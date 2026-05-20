@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from ultralytics.nn.modules import DINOv3ViT, backbone
+from ultralytics.nn.modules import DINOv2, DINOv3ViT, backbone
 from ultralytics.nn.tasks import DetectionModel, load_checkpoint
 
 
@@ -24,6 +24,7 @@ class _EchoViT(nn.Module):
 
 @pytest.fixture
 def fake_backbones(monkeypatch):
+    monkeypatch.setattr(backbone, "dinov2_vits14", _EchoViT)
     monkeypatch.setattr(backbone, "dinov3_vits16", _EchoViT)
     monkeypatch.setattr(backbone, "dinov3_vitl16", _EchoViT)
 
@@ -32,7 +33,7 @@ def _imagenet(x):
     return (x - x.new_tensor([0.485, 0.456, 0.406])[:, None, None]) / x.new_tensor([0.229, 0.224, 0.225])[:, None, None]
 
 
-@pytest.mark.parametrize("cls", [DINOv3ViT])
+@pytest.mark.parametrize("cls", [DINOv2, DINOv3ViT])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_dino_normalizes_once_for_both_outputs(fake_backbones, cls, dtype):
     model = cls("s", pretrained=True).to(dtype)
@@ -61,7 +62,7 @@ def test_dinov3_satellite_statistics(fake_backbones):
 
 @pytest.mark.parametrize(
     ("name", "args"),
-    [("DINOv3ViT", ["s", True, 2])],
+    [("DINOv2", ["s"]), ("DINOv3ViT", ["s", True, 2])],
 )
 def test_backbone_checkpoint_inference_and_rebuild(fake_backbones, tmp_path, name, args):
     cfg = {
