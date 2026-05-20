@@ -717,6 +717,44 @@ def model_info_for_loggers(trainer):
     return results
 
 
+def _get_input_channels(model, p) -> int:
+    """Return model input channels for FLOPs dummy input construction."""
+    channels = getattr(model, "yaml", {}).get("channels") if isinstance(getattr(model, "yaml", None), dict) else None
+    if channels:
+        return int(channels)
+    for m in model.modules():
+        if isinstance(m, nn.Conv2d):
+            return int(m.in_channels)
+    return int(p.shape[1]) if p.ndim > 1 else 3
+
+
+def _snapshot_thop_state(modules):
+    """Snapshot module state that THOP may temporarily mutate during profiling."""
+    return [
+        (
+            module,
+            set(module._forward_hooks),
+            set(module._forward_pre_hooks),
+            {name: module._buffers.get(name) for name in ("total_ops", "total_params") if name in module._buffers},
+        )
+        for module in modules
+    ]
+
+
+def _restore_thop_state(state):
+    """Remove only THOP artifacts added after a profiling snapshot while preserving user hooks."""
+    for module, forward_hooks, forward_pre_hooks, buffers in state:
+        for hook_id in set(module._forward_hooks).difference(forward_hooks):
+            module._forward_hooks.pop(hook_id, None)
+        for hook_id in set(module._forward_pre_hooks).difference(forward_pre_hooks):
+            module._forward_pre_hooks.pop(hook_id, None)
+        for name in ("total_ops", "total_params"):
+            if name in buffers:
+                module._buffers[name] = buffers[name]
+            else:
+                module._buffers.pop(name, None)
+
+
 def get_flops(model, imgsz=640):
     """Calculate FLOPs (floating point operations) for a model in GFLOPs.
 
@@ -731,6 +769,7 @@ def get_flops(model, imgsz=640):
     Returns:
         (float): The model's GFLOPs (billions of floating point operations).
     """
+    profile_state = None
     try:
         import thop
     except ImportError:
@@ -751,10 +790,14 @@ def get_flops(model, imgsz=640):
         min_cells = max(
             (-(-m.num_queries * 3 // (4**m.nl - 1)) for m in model.modules() if isinstance(m, RTDETRDecoder)), default=1
         )
-        im = torch.empty((1, p.shape[1], *imgsz), device=p.device, dtype=p.dtype)  # input image in BCHW format
+        im = torch.empty((1, _get_input_channels(model, p), *imgsz), device=p.device, dtype=p.dtype)  # BCHW 输入
+        profile_state = _snapshot_thop_state(tuple(model.modules()))
         return thop.profile(model, inputs=[im], stride=stride, min_cells=min_cells, verbose=False)[0] / 1e9 * 2
     except Exception:
         return 0.0
+    finally:
+        if profile_state is not None:
+            _restore_thop_state(profile_state)
 
 
 def initialize_weights(model):
