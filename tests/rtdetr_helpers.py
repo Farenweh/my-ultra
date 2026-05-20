@@ -14,7 +14,7 @@ def tiny_rtdetr():
         "backbone": [[-1, 1, "Conv", [16, 3, 2]], [-1, 1, "Conv", [32, 3, 2]]],
         "head": [[[1], 1, "RTDETRDecoder", [2, 32, 8, 4, 4, 2, 64]]],
     }
-    model = RTDETRDetectionModel(cfg, verbose=False)
+    model = RTDETRDetectionModel(cfg, verbose=False, summary=False)
     model.nc = 2
     model.model[-1].num_denoising = 4
     return model
