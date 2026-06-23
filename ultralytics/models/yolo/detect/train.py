@@ -111,6 +111,10 @@ class DetectionTrainer(BaseTrainer):
         Returns:
             (dict): Preprocessed batch with normalized images.
         """
+        # 在搬运标签前统计每张图的目标数，避免计算损失时等 NPU 回传。
+        batch_idx = batch.get("batch_idx")
+        if self.device.type == "npu" and batch_idx is not None and batch_idx.device.type == "cpu":
+            batch["gt_groups"] = torch.bincount(batch_idx.view(-1).long(), minlength=len(batch["img"])).tolist()
         for k, v in batch.items():
             if isinstance(v, torch.Tensor):
                 batch[k] = v.to(self.device, non_blocking=self.device.type not in {"cpu", "mps"})
