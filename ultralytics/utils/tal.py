@@ -172,7 +172,10 @@ class TaskAlignedAssigner(nn.Module):
         )
 
         # Assigned target
-        target_labels, target_bboxes, target_scores = self.get_targets(gt_labels, gt_bboxes, target_gt_idx, fg_mask)
+        score_dtype = pd_scores.dtype if pd_scores.device.type == "npu" else None
+        target_labels, target_bboxes, target_scores = self.get_targets(
+            gt_labels, gt_bboxes, target_gt_idx, fg_mask, score_dtype=score_dtype
+        )
 
         # Normalize
         mask_pos = mask_pos.bool()
@@ -234,6 +237,26 @@ class TaskAlignedAssigner(nn.Module):
         """
         na = pd_bboxes.shape[-2]
         mask_gt = mask_gt.bool()  # b, max_num_obj, h*w
+        shape = self.bs, self.n_max_boxes, na
+        if pd_scores.device.type == "npu":
+            indices = mask_gt.nonzero(as_tuple=True)
+            b, g, a = indices
+            iou = self.iou_calculation(gt_bboxes[b, g], pd_bboxes[b, a])
+            overlaps = pd_bboxes.new_zeros(shape)
+            overlaps[indices] = iou
+            if self.alpha == 0.5 and self.beta == 6.0:
+                # 只给有效候选计算分类分数与 IoU 的组合，其他位置的对齐度为零。
+                scores = pd_scores[b, a, gt_labels[b, g, 0].long().clamp_min(0)]
+                squared = iou * iou
+                values = scores.sqrt() * (squared * squared) * squared
+                align_metric = values.new_zeros(shape)
+                align_metric[indices] = values
+                return align_metric, overlaps
+            labels = gt_labels.long().clamp_min(0).expand(-1, -1, na)
+            bbox_scores = pd_scores.transpose(1, 2).gather(1, labels)
+            bbox_scores.masked_fill_(~mask_gt, 0)
+            return bbox_scores.pow(self.alpha) * overlaps.pow(self.beta), overlaps
+
         indices = mask_gt.nonzero(as_tuple=True)
         bbox_scores = pd_scores[indices[0], indices[2], gt_labels[indices[0], indices[1], 0].long()]
         overlap_values = self.pair_overlaps(indices, gt_bboxes, pd_bboxes, **extra)
@@ -279,7 +302,10 @@ class TaskAlignedAssigner(nn.Module):
         if topk_mask is None:
             topk_mask = (topk_metrics.max(-1, keepdim=True)[0] > self.eps).expand_as(topk_idxs)
         # (b, max_num_obj, topk)
-        topk_idxs.masked_fill_(~topk_mask, 0)
+        if topk_idxs.device.type == "npu":
+            topk_idxs.mul_(topk_mask)
+        else:
+            topk_idxs.masked_fill_(~topk_mask, 0)
 
         # Count how many of the topk lists select each anchor; scatter_add_ accumulates duplicate indices in one pass
         count_tensor = torch.zeros(metrics.shape, dtype=torch.int8, device=topk_idxs.device)
@@ -287,7 +313,7 @@ class TaskAlignedAssigner(nn.Module):
         # Filter invalid bboxes
         return count_tensor.eq_(1)
 
-    def get_targets(self, gt_labels, gt_bboxes, target_gt_idx, fg_mask):
+    def get_targets(self, gt_labels, gt_bboxes, target_gt_idx, fg_mask, score_dtype=None):
         """Compute target labels, target bounding boxes, and target scores for the positive anchor points.
 
         Args:
@@ -298,6 +324,7 @@ class TaskAlignedAssigner(nn.Module):
                 shape (b, h*w), where h*w is the total number of anchor points.
             fg_mask (torch.Tensor): A boolean tensor of shape (b, h*w) indicating the positive (foreground) anchor
                 points.
+            score_dtype (torch.dtype, optional): Target score dtype for NPU execution.
 
         Returns:
             target_labels (torch.Tensor): Target labels for positive anchor points with shape (b, h*w).
@@ -315,9 +342,12 @@ class TaskAlignedAssigner(nn.Module):
         # Assigned target scores
         target_labels.clamp_(0)
 
-        target_scores = target_labels.new_zeros((*target_labels.shape, self.num_classes), dtype=torch.int8)
+        target_scores = target_labels.new_zeros((*target_labels.shape, self.num_classes), dtype=score_dtype or torch.int8)
         index = target_labels.unsqueeze(-1)
-        if target_scores.is_cuda and torch.are_deterministic_algorithms_enabled():
+        if score_dtype is not None:
+            target_scores.scatter_(2, index, 1.0)
+            target_scores.mul_(fg_mask[:, :, None])
+        elif target_scores.is_cuda and torch.are_deterministic_algorithms_enabled():
             # A tensor source triggers a costly deterministic sort on CUDA.
             target_scores.scatter_(2, index, 1)
             target_scores.masked_fill_((fg_mask <= 0).unsqueeze(-1), 0)
