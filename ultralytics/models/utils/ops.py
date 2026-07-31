@@ -219,7 +219,6 @@ def get_cdn_group(
     # Denoise a random subset of any image carrying more than num_dn boxes. Uncapped, num_group collapses to 1
     # and a 700-box image emits 1400 denoising queries against the 2 * num_dn budget, growing decoder self-attention
     # quadratically. The subset is redrawn on every call, so all boxes are still denoised across training.
-    gt_idx = torch.arange(sum(gt_groups), dtype=torch.long, device=gt_bbox.device)
     if max(gt_groups) > max_nums:
         offsets = torch.as_tensor([0, *gt_groups[:-1]]).cumsum_(0)
         gt_idx = torch.cat(
@@ -227,6 +226,9 @@ def get_cdn_group(
         )
         gt_cls, gt_bbox, b_idx = gt_cls[gt_idx], gt_bbox[gt_idx], b_idx[gt_idx]
         gt_groups = [min(n, max_nums) for n in gt_groups]
+        gt_idx = gt_idx.cpu()
+    else:
+        gt_idx = torch.arange(sum(gt_groups), dtype=torch.long, device="cpu")
     total_num = sum(gt_groups)
 
     # Each group has positive and negative queries
@@ -264,8 +266,13 @@ def get_cdn_group(
     padding_cls = torch.zeros(bs, num_dn, dn_cls_embed.shape[-1], device=gt_cls.device, dtype=dn_cls_embed.dtype)
     padding_bbox = torch.zeros(bs, num_dn, 4, device=gt_bbox.device, dtype=dn_bbox.dtype)
 
-    map_indices = torch.cat([torch.tensor(range(num), dtype=torch.long) for num in gt_groups])
-    pos_idx = torch.stack([map_indices + max_nums * 2 * i for i in range(num_group)], dim=0)
+    # 保留上游去噪目标截断，并在 CPU 批量构造正样本索引。
+    gt_groups_cpu = torch.as_tensor(gt_groups, dtype=torch.long)
+    local_indices_cpu = torch.arange(max_nums, dtype=torch.long).unsqueeze(0).expand(bs, -1)
+    map_indices = local_indices_cpu[local_indices_cpu < gt_groups_cpu.unsqueeze(1)]
+    group_offsets_cpu = max_nums * 2 * torch.arange(num_group, dtype=torch.long).unsqueeze(1)
+    pos_idx_cpu = map_indices.unsqueeze(0) + group_offsets_cpu
+    dn_pos_idx = [p.reshape(-1) for p in pos_idx_cpu.split(list(gt_groups), dim=1)]
 
     map_indices = torch.cat([map_indices + max_nums * i for i in range(2 * num_group)])
     padding_cls[(dn_b_idx, map_indices)] = dn_cls_embed
@@ -276,8 +283,8 @@ def get_cdn_group(
     group = torch.arange(tgt_size, device=class_embed.device) // (2 * max_nums)
     attn_mask = (group[None, :] < num_group) & (group[:, None] != group[None, :])
     dn_meta = {
-        "dn_pos_idx": [p.reshape(-1) for p in pos_idx.cpu().split(list(gt_groups), dim=1)],
-        "dn_gt_idx": list(gt_idx.cpu().split(list(gt_groups))),  # gt each denoising query reconstructs
+        "dn_pos_idx": dn_pos_idx,
+        "dn_gt_idx": list(gt_idx.split(list(gt_groups))),  # gt each denoising query reconstructs
         "dn_num_group": num_group,
         "dn_num_split": [num_dn, num_queries],
     }
