@@ -13,7 +13,13 @@ from torch.nn.init import constant_, xavier_uniform_
 
 from ultralytics.utils import LOGGER
 from ultralytics.utils.tal import dist2bbox, dist2rbox, make_anchors
-from ultralytics.utils.torch_utils import TORCH_1_11, fuse_conv_and_bn, interpolate_bilinear, smart_inference_mode
+from ultralytics.utils.torch_utils import (
+    TORCH_1_11,
+    TORCH_2_4,
+    fuse_conv_and_bn,
+    interpolate_bilinear,
+    smart_inference_mode,
+)
 
 from .block import DFL, SAVPE, BNContrastiveHead, ContrastiveHead, Proto, Proto26, RealNVP, Residual, SwiGLUFFN
 from .conv import Conv, DWConv
@@ -1841,6 +1847,44 @@ class RTDETRDecoder(nn.Module):
         feats = torch.cat(feats, 1)
         return feats, shapes
 
+    def _can_recompute_proposals(self, feats: torch.Tensor) -> bool:
+        """判断是否可以只对入选位置重算逐行投影并建立反向图。"""
+        if (
+            feats.device.type != "npu"
+            or not self.training
+            or self.export
+            or self.dynamic
+            or not TORCH_2_4
+            or not torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or torch.jit.is_tracing()
+            or not torch.is_autocast_enabled("npu")
+            or torch.are_deterministic_algorithms_enabled()
+            or feats.shape[1] < 2 * self.num_queries
+        ):
+            return False
+
+        # 自定义投影可能跨位置计算；注册钩子的模块应保持原有的调用次数及输入形状。
+        if type(self.enc_output) is not nn.Sequential or len(self.enc_output) != 2:
+            return False
+        projection, norm = self.enc_output
+        if (
+            type(projection) is not nn.Linear
+            or type(norm) is not nn.LayerNorm
+            or type(self.enc_score_head) is not nn.Linear
+            or norm.normalized_shape != (projection.out_features,)
+        ):
+            return False
+        hooks = nn.modules.module
+        if hooks._global_forward_hooks or hooks._global_forward_pre_hooks:
+            return False
+        if hooks._global_backward_hooks or hooks._global_backward_pre_hooks:
+            return False
+        return not any(
+            m._forward_hooks or m._forward_pre_hooks or m._backward_hooks or m._backward_pre_hooks or "forward" in vars(m)
+            for m in (self.enc_output, projection, norm, self.enc_score_head)
+        )
+
     def _get_decoder_input(
         self,
         feats: torch.Tensor,
@@ -1867,26 +1911,42 @@ class RTDETRDecoder(nn.Module):
             self.anchors, self.valid_mask = self._generate_anchors(shapes, feats)
             self.shapes = shapes
 
-        # Prepare input for decoder
-        features = self.enc_output(self.valid_mask * feats)  # bs, h*w, 256
-        enc_outputs_scores = self.enc_score_head(features)  # (bs, h*w, nc)
+        sparse = self._can_recompute_proposals(feats)
+        if sparse:
+            # 排名没有梯度。只在选中行上建立两次线性投影和 LayerNorm 的反向图。
+            # 独立使用无缓存 AMP，避免无梯度投影污染外层训练的权重缓存。
+            with torch.no_grad(), torch.autocast("npu", dtype=torch.get_autocast_dtype("npu"), cache_enabled=False):
+                ranking = self.enc_score_head(self.enc_output(self.valid_mask * feats)).amax(-1)
+        else:
+            features = self.enc_output(self.valid_mask * feats)
+            enc_outputs_scores = self.enc_score_head(features)
+            ranking = enc_outputs_scores.max(-1).values
 
-        # Query selection
-        # (bs*num_queries,)
         groups = 8 if self.export and self.format == "engine" and not self.dynamic else 1
         k = (
-            torch._shape_as_tensor(enc_outputs_scores)[1].clamp(max=self.num_queries)
+            torch._shape_as_tensor(ranking)[1].clamp(max=self.num_queries)
             if self.dynamic
-            else min(self.num_queries, enc_outputs_scores.shape[1])
+            else min(self.num_queries, ranking.shape[1])
         )
-        topk_ind = Detect._grouped_topk(enc_outputs_scores.max(-1).values, k, groups)[1].view(-1)
-        # (bs*num_queries,)
-        batch_ind = torch.arange(end=bs, dtype=topk_ind.dtype).unsqueeze(-1).repeat(1, k).view(-1)
+        topk_ind = Detect._grouped_topk(ranking, k, groups)[1]
 
-        # (bs, num_queries, 256)
-        top_k_features = features[batch_ind, topk_ind].view(bs, k, -1)
-        # (bs, num_queries, 4)
-        top_k_anchors = self.anchors[:, topk_ind].view(bs, k, -1)
+        if feats.device.type == "npu" and self.training and not self.export:
+            rows = (topk_ind + torch.arange(bs, device=feats.device)[:, None] * feats.shape[1]).flatten()
+            if sparse:
+                chosen = feats.flatten(0, 1).index_select(0, rows).reshape(bs, k, feats.shape[-1])
+                valid = self.valid_mask[0].index_select(0, topk_ind.flatten()).reshape(bs, k, 1)
+                top_k_features = self.enc_output(chosen * valid)
+                enc_scores = self.enc_score_head(top_k_features)
+            else:
+                top_k_features = features.flatten(0, 1).index_select(0, rows).reshape(bs, k, features.shape[-1])
+                enc_scores = enc_outputs_scores.flatten(0, 1).index_select(0, rows)
+                enc_scores = enc_scores.reshape(bs, k, enc_outputs_scores.shape[-1])
+            top_k_anchors = self.anchors[0].index_select(0, topk_ind.flatten()).reshape(bs, k, 4)
+        else:
+            top_k_features = features.gather(1, topk_ind.unsqueeze(-1).expand(-1, -1, features.shape[-1]))
+            top_k_anchors = self.anchors.expand(bs, -1, -1).gather(1, topk_ind.unsqueeze(-1).expand(-1, -1, 4))
+            score_indices = topk_ind.unsqueeze(-1).expand(-1, -1, enc_outputs_scores.shape[-1])
+            enc_scores = enc_outputs_scores.gather(1, score_indices)
 
         # Dynamic anchors + static content
         refer_bbox = self.enc_bbox_head(top_k_features) + top_k_anchors
@@ -1894,7 +1954,6 @@ class RTDETRDecoder(nn.Module):
         enc_bboxes = refer_bbox.sigmoid()
         if dn_bbox is not None:
             refer_bbox = torch.cat([dn_bbox, refer_bbox], 1)
-        enc_scores = enc_outputs_scores[batch_ind, topk_ind].view(bs, k, -1)
 
         embeddings = self.tgt_embed.weight[:k].unsqueeze(0).expand(bs, -1, -1) if self.learnt_init_query else top_k_features
         if self.training:
