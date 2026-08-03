@@ -74,6 +74,7 @@ dependencies = [
     "torch>=1.8.0",
     "torch>=1.8.0,!=2.4.0; sys_platform == 'win32'", # Windows CPU errors w/ 2.4.0 https://github.com/ultralytics/ultralytics/issues/15049
     "torchvision>=0.9.0",
+    "timm>=1.0.20",
     "psutil>=5.8.0", # system utilization
     "nvidia-ml-py>=12.0.0; platform_system != 'Darwin'", # NVIDIA GPU monitoring
     "ultralytics-thop>=2.2.4", # FLOPs computation https://github.com/ultralytics/thop

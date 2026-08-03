@@ -9,6 +9,25 @@ import numpy.testing  # noqa: F401  # Pre-import before any test can corrupt num
 import pytest
 
 
+@pytest.fixture
+def three_scale_detector_config():
+    """用单层骨干特征构建用于测试的三尺度检测器配置。"""
+
+    def build_config(backbone, args):
+        return {
+            "nc": 2,
+            "backbone": [[-1, 1, backbone, args]],
+            "head": [
+                [0, 1, "nn.Upsample", [None, 2, "nearest"]],
+                [-1, 1, "C3k2", [16, True]],
+                [0, 1, "Conv", [32, 3, 2]],
+                [[2, 0, 3], 1, "Detect", ["nc"]],
+            ],
+        }
+
+    return build_config
+
+
 @pytest.fixture(scope="session")
 def solution_assets():
     """Return cached solution asset paths by name."""
