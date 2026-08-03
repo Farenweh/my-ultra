@@ -1,0 +1,5376 @@
+{
+  "日期": "2026-11-27",
+  "环境": "Ascend 910B2，CANN 9.2.0，PyTorch 2.13.0，TorchNPU 2.13.0.post1，本机可编辑 MMCV 2.2.0",
+  "说明": "只读审查运行路径。fp16 与 bf16 使用当前模型分派。bf16-cann 仅在该进程将 MSDA 定向到 MMCV Function。bf16-island 仅在该进程对 MSDA 禁用 autocast，并在调用 MMCV 前将 value、原始坐标、原始权重转 FP32，输出转回 value 的类型。",
+  "整网实验": "rtdetr-l.yaml 随机初始化，合成 640×640 输入，每卡 batch 16，每图 4 个目标，500 个查询，6 个解码器层，FP32 参数，SGD，两次前向、反向、裁剪及更新。为检测梯度有限性，实验直接对未缩放损失反向。本次只核验接口与训练链路，未测长期收敛或吞吐。",
+  "整网结果": {
+    "fp16": {
+      "模式": "fp16",
+      "批量": 16,
+      "分辨率": 640,
+      "更新": [
+        {
+          "步": 1,
+          "loss": 36.44499969482422,
+          "loss类型": "float32",
+          "有梯度参数张量": 575,
+          "梯度全部有限": true,
+          "分类权重最大更新": 3.3527612686157227e-08
+        },
+        {
+          "步": 2,
+          "loss": 36.21731185913086,
+          "loss类型": "float32",
+          "有梯度参数张量": 575,
+          "梯度全部有限": true,
+          "分类权重最大更新": 4.0978193283081055e-08
+        }
+      ],
+      "模块": {
+        "Conv2d": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float16"
+            ]
+          },
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "BatchNorm2d": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "ReLU": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "MaxPool2d": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "MultiheadAttention": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16",
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "LayerNorm": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "Linear": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float16"
+            ]
+          },
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "SiLU": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float16"
+            ]
+          }
+        ],
+        "Upsample": [
+          {
+            "输入": [
+              "float16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "HungarianMatcher": [
+          {
+            "输入": [
+              "float32",
+              "float16",
+              "int64"
+            ],
+            "输出": [
+              "int64"
+            ]
+          }
+        ],
+        "RTDETRDetectionLoss": [
+          {
+            "输入": [
+              "float32",
+              "float16",
+              "int64"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ]
+      },
+      "MSDA": [
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        },
+        {
+          "value": "float16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "float16",
+          "梯度节点": "_MSDABackward"
+        }
+      ],
+      "状态": "通过",
+      "阶段": "更新"
+    },
+    "bf16": {
+      "模式": "bf16",
+      "批量": 16,
+      "分辨率": 640,
+      "更新": [],
+      "模块": {
+        "Conv2d": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          },
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "BatchNorm2d": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "ReLU": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "MaxPool2d": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "MultiheadAttention": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16",
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "LayerNorm": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "Linear": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          },
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "SiLU": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "Upsample": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ]
+      },
+      "MSDA": [
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500
+        }
+      ],
+      "状态": "失败",
+      "阶段": "前向",
+      "异常": "Ascend NPU 上 multi_scale_deformable_attn_pytorch 不支持 BF16：F.grid_sample 在昇腾上不支持 BF16，只支持 FP16 和 FP32。"
+    },
+    "bf16-cann": {
+      "模式": "bf16-cann",
+      "批量": 16,
+      "分辨率": 640,
+      "更新": [
+        {
+          "步": 1,
+          "loss": 36.630828857421875,
+          "loss类型": "float32",
+          "有梯度参数张量": 575,
+          "梯度全部有限": true,
+          "分类权重最大更新": 5.657784640789032e-08
+        },
+        {
+          "步": 2,
+          "loss": 36.444580078125,
+          "loss类型": "float32",
+          "有梯度参数张量": 575,
+          "梯度全部有限": true,
+          "分类权重最大更新": 5.587935447692871e-08
+        }
+      ],
+      "模块": {
+        "Conv2d": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          },
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "BatchNorm2d": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "ReLU": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "MaxPool2d": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "MultiheadAttention": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16",
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "LayerNorm": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "Linear": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          },
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "SiLU": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "Upsample": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "HungarianMatcher": [
+          {
+            "输入": [
+              "float32",
+              "bfloat16",
+              "int64"
+            ],
+            "输出": [
+              "int64"
+            ]
+          }
+        ],
+        "RTDETRDetectionLoss": [
+          {
+            "输入": [
+              "float32",
+              "bfloat16",
+              "int64"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ]
+      },
+      "MSDA": [
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "MultiScaleDeformableAttnFunctionBackward"
+        }
+      ],
+      "状态": "通过",
+      "阶段": "更新"
+    },
+    "bf16-island": {
+      "模式": "bf16-island",
+      "批量": 16,
+      "分辨率": 640,
+      "更新": [
+        {
+          "步": 1,
+          "loss": 36.47224044799805,
+          "loss类型": "float32",
+          "有梯度参数张量": 575,
+          "梯度全部有限": true,
+          "分类权重最大更新": 5.9371814131736755e-08
+        },
+        {
+          "步": 2,
+          "loss": 36.570491790771484,
+          "loss类型": "float32",
+          "有梯度参数张量": 575,
+          "梯度全部有限": true,
+          "分类权重最大更新": 2.7939677238464355e-08
+        }
+      ],
+      "模块": {
+        "Conv2d": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          },
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "BatchNorm2d": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "ReLU": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "MaxPool2d": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "MultiheadAttention": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16",
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "LayerNorm": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          },
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "Linear": [
+          {
+            "输入": [
+              "float32"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          },
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "SiLU": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "bfloat16"
+            ]
+          }
+        ],
+        "Upsample": [
+          {
+            "输入": [
+              "bfloat16"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ],
+        "HungarianMatcher": [
+          {
+            "输入": [
+              "float32",
+              "bfloat16",
+              "int64"
+            ],
+            "输出": [
+              "int64"
+            ]
+          }
+        ],
+        "RTDETRDetectionLoss": [
+          {
+            "输入": [
+              "float32",
+              "bfloat16",
+              "int64"
+            ],
+            "输出": [
+              "float32"
+            ]
+          }
+        ]
+      },
+      "MSDA": [
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        },
+        {
+          "value": "bfloat16",
+          "坐标": "float32",
+          "权重": "float32",
+          "查询数": 500,
+          "输出": "bfloat16",
+          "梯度节点": "ToCopyBackward0"
+        }
+      ],
+      "状态": "通过",
+      "阶段": "更新"
+    }
+  },
+  "框架算子清单": {
+    "fp16": {
+      "不同框架算子重载数": 122,
+      "记录": [
+        {
+          "阶段": "前向",
+          "算子": "aten._safe_softmax.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._softmax.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "int64",
+          "调用次数": 10
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float32",
+          "调用次数": 26
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float16",
+          "调用次数": 414
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._unsafe_view.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._unsafe_view.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.abs.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 59
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float16,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 44
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 61
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add_.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add_.Tensor",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 122
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.addmm.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 86
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.all.dim",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.arange.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "int64",
+          "调用次数": 4
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bincount.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bitwise_and.Tensor",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bitwise_not.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bmm.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 16
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float16,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 4
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clamp.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clamp_.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 11
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clone.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clone.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.constant_pad_nd.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.convolution.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 122
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.copy_.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.copy_.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cos.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.detach.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.detach.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 14
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 13
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 38
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.empty.memory_format",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.empty.memory_format",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "uint8",
+          "调用次数": 128
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.empty_like.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.full_like.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gather.default",
+          "NPU输入类型集合": "float16,int64",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gather.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.ge.Scalar",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gelu.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gt.Scalar",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.index.Tensor",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 8
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.index.Tensor",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.index_put_.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.l1_loss.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.lift_fresh.default",
+          "NPU输入类型集合": "int32",
+          "NPU输出类型集合": "int32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.log.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.logit.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.lt.Scalar",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.lt.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.masked_fill.Scalar",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.masked_fill_.Scalar",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.matmul.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 23
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.matmul.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.max.dim",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16,int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.max_pool2d_with_indices.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.maximum.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mean.dim",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.minimum.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bool,float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float16,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 53
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul_.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.nan_to_num.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.native_batch_norm.default",
+          "NPU输入类型集合": "float16,float32",
+          "NPU输出类型集合": "float16,float32",
+          "调用次数": 122
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.native_layer_norm.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 21
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.neg.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.new_zeros.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 10
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.pow.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.pow.Tensor_Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rand.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rand_like.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.randint.low",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.randint_like.low_dtype",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.reciprocal.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.relu.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 79
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.remainder.Scalar",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.repeat.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.repeat.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rsub.Scalar",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rsub.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.scalar_tensor.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.select.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 14
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sigmoid.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 19
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.silu.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 24
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sin.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 102
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 23
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.softplus.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.split.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 24
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.split_with_sizes.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.split_with_sizes.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.squeeze.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.squeeze.dim",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.stack.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 4
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.stack.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.stack.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sub.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 57
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sum.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sum.dim_IntList",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 9
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.t.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 107
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.topk.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16,int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 33
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 24
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unbind.int",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 40
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.upsample_nearest2d.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 236
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 17
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.where.self",
+          "NPU输入类型集合": "bool,int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros_like.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "npu._npu_dtype_cast.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "npu.npu_format_cast.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 18
+        },
+        {
+          "阶段": "前向",
+          "算子": "npu.npu_scatter_nd_update_.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._softmax_backward_data.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 13
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float32",
+          "调用次数": 391
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float16",
+          "调用次数": 76
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._unsafe_view.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 94
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 100
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.bmm.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 4
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 17
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.clone.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.constant_pad_nd.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.convolution_backward.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 122
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.detach.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 575
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.div.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 22
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.empty.memory_format",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.eq.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 15
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.ge.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 9
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.gelu_backward.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.gt.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 8
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.index.Tensor",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.index_put.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.le.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.logical_and_.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.lt.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 8
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.masked_fill_.Scalar",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.matmul_backward.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.matmul_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.max_pool2d_with_indices_backward.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mm.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 166
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bool,float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 54
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.native_batch_norm_backward.default",
+          "NPU输入类型集合": "float16,float32",
+          "NPU输出类型集合": "float16,float32",
+          "调用次数": 122
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.native_layer_norm_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.neg.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 28
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.new_zeros.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.ones_like.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 10
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.pow.Tensor_Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 4
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.scalar_tensor.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 9
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.select.int",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.select.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.select_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.sigmoid_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 11
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.silu_backward.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 24
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 53
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 8
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.slice_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.softplus_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.squeeze.dim",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.squeeze.dim",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.sum.dim_IntList",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 107
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.t.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 359
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.threshold_backward.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 79
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 37
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 24
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.upsample_nearest2d_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 313
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 13
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.where.self",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 25
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu._npu_dtype_cast_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float16",
+          "调用次数": 7
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.l1_loss_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.npu_format_cast.default",
+          "NPU输入类型集合": "float16",
+          "NPU输出类型集合": "float16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.npu_gather_backward.default",
+          "NPU输入类型集合": "float16,int64",
+          "NPU输出类型集合": "float16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.npu_gather_backward.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "ultralytics_msda.backward.default",
+          "NPU输入类型集合": "float16,float32",
+          "NPU输出类型集合": "float16,float32",
+          "调用次数": 6
+        }
+      ]
+    },
+    "bf16-cann": {
+      "不同框架算子重载数": 120,
+      "记录": [
+        {
+          "阶段": "前向",
+          "算子": "aten._safe_softmax.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._softmax.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "int64",
+          "调用次数": 10
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "float32",
+          "调用次数": 26
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 414
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._unsafe_view.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten._unsafe_view.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.abs.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 59
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "bfloat16,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 44
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 61
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add_.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.add_.Tensor",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 122
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.addmm.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 86
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.all.dim",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.arange.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "int64",
+          "调用次数": 4
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bincount.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bitwise_and.Tensor",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bitwise_not.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.bmm.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 16
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "bfloat16,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 4
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clamp.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clamp_.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 11
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clone.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.clone.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.constant_pad_nd.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.convolution.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 122
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.copy_.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.copy_.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.cos.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.detach.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.detach.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 14
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 13
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 38
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.empty.memory_format",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.empty.memory_format",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "uint8",
+          "调用次数": 128
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.empty_like.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.full_like.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gather.default",
+          "NPU输入类型集合": "bfloat16,int64",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gather.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.ge.Scalar",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gelu.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.gt.Scalar",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.index.Tensor",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 8
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.index.Tensor",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.index_put_.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.l1_loss.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.lift_fresh.default",
+          "NPU输入类型集合": "int32",
+          "NPU输出类型集合": "int32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.log.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.logit.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.lt.Scalar",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.lt.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.masked_fill.Scalar",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.masked_fill_.Scalar",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.matmul.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 23
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.matmul.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.max.dim",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16,int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.max_pool2d_with_indices.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16,int8",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.maximum.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mean.dim",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.minimum.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bfloat16,bool",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bfloat16,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 53
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.mul_.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.nan_to_num.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.native_batch_norm.default",
+          "NPU输入类型集合": "bfloat16,float32",
+          "NPU输出类型集合": "bfloat16,float32",
+          "调用次数": 122
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.native_layer_norm.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 21
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.neg.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.new_zeros.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 10
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.pow.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.pow.Tensor_Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rand.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rand_like.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.randint.low",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.randint_like.low_dtype",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.reciprocal.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.relu.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 79
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.remainder.Scalar",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.repeat.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.repeat.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rsub.Scalar",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.rsub.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.scalar_tensor.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.select.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 14
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sigmoid.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 19
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.silu.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 24
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sin.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 102
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 23
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.softplus.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.split.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 24
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.split_with_sizes.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.split_with_sizes.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.squeeze.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.squeeze.dim",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.stack.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 4
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.stack.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.stack.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 3
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sub.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 57
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sum.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.sum.dim_IntList",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 9
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.t.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 107
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.topk.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16,int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 33
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 24
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unbind.int",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 40
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.upsample_nearest2d.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 236
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 51
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 17
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 5
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.where.self",
+          "NPU输入类型集合": "bool,int64",
+          "NPU输出类型集合": "int64",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "bool",
+          "调用次数": 1
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "前向",
+          "算子": "aten.zeros_like.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "前向",
+          "算子": "npu._npu_dtype_cast.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "float32",
+          "调用次数": 7
+        },
+        {
+          "阶段": "前向",
+          "算子": "npu.npu_scatter_nd_update_.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._softmax_backward_data.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 13
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "float32",
+          "调用次数": 391
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._to_copy.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 70
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten._unsafe_view.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 94
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.add.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 100
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.bmm.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 4
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.cat.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 17
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.clone.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.constant_pad_nd.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 2
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.convolution_backward.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 122
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.detach.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 575
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.div.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.div.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 22
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.empty.memory_format",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "uint8",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.eq.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.expand.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 15
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.ge.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 9
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.gelu_backward.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.gt.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 8
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.index.Tensor",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.index_put.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.le.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.logical_and_.default",
+          "NPU输入类型集合": "bool",
+          "NPU输出类型集合": "bool",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.lt.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bool",
+          "调用次数": 8
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.masked_fill_.Scalar",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.matmul_backward.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.matmul_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 12
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.max_pool2d_with_indices_backward.default",
+          "NPU输入类型集合": "bfloat16,int8",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mm.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 166
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "bfloat16,bool",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.mul.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 54
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.native_batch_norm_backward.default",
+          "NPU输入类型集合": "bfloat16,float32",
+          "NPU输出类型集合": "bfloat16,float32",
+          "调用次数": 122
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.native_layer_norm_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 21
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.neg.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 28
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.new_zeros.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 5
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.ones_like.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 10
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.permute.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.pow.Tensor_Scalar",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 4
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.scalar_tensor.default",
+          "NPU输入类型集合": "",
+          "NPU输出类型集合": "float32",
+          "调用次数": 9
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.select.int",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.select.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.select_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.sigmoid_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 11
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.silu_backward.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 24
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 53
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.slice.Tensor",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 8
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.slice_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.softplus_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 6
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.squeeze.dim",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.squeeze.dim",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.sum.dim_IntList",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 107
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.t.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 359
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.threshold_backward.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 79
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 37
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.transpose.int",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 24
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.unsqueeze.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 16
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.upsample_nearest2d_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 313
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.view.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 13
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.where.self",
+          "NPU输入类型集合": "bool,float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 25
+        },
+        {
+          "阶段": "反向",
+          "算子": "aten.zeros_like.default",
+          "NPU输入类型集合": "bfloat16",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 18
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu._npu_dtype_cast_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 7
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.l1_loss_backward.default",
+          "NPU输入类型集合": "float32",
+          "NPU输出类型集合": "float32",
+          "调用次数": 2
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.npu_gather_backward.default",
+          "NPU输入类型集合": "bfloat16,int64",
+          "NPU输出类型集合": "bfloat16",
+          "调用次数": 1
+        },
+        {
+          "阶段": "反向",
+          "算子": "npu.npu_gather_backward.default",
+          "NPU输入类型集合": "float32,int64",
+          "NPU输出类型集合": "float32",
+          "调用次数": 1
+        }
+      ]
+    }
+  },
+  "算子统计口径": "TorchDispatchMode 单独采一整步有效前反向，按框架算子重载与观测到的 NPU 输入输出 dtype 集合汇总。完整 AMP 可用与裸低精度输入能力分别测试。自定义设备核、内部累加与 CPU 侧匹配求解不计作可见框架算子。",
+  "16种常用算子直接输入和autocast探针": [
+    {
+      "算子": "Conv2d",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchNorm2d",
+      "输入": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Linear",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchMatMul",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "LayerNorm",
+      "输入": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Softmax",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "ReLU",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "SiLU",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "MaxPool2d",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "UpsampleNearest2d",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Transpose及连续化",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Cast往返",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "NPU私有布局转换",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Concat",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "TopK及Gather",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BCEWithLogits",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Conv2d",
+      "输入": [
+        "float16",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchNorm2d",
+      "输入": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Linear",
+      "输入": [
+        "float16",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchMatMul",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "LayerNorm",
+      "输入": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "float16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Softmax",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "ReLU",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "SiLU",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "MaxPool2d",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "UpsampleNearest2d",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Transpose及连续化",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Cast往返",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "NPU私有布局转换",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Concat",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "TopK及Gather",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BCEWithLogits",
+      "输入": [
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Conv2d",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchNorm2d",
+      "输入": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Linear",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchMatMul",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "LayerNorm",
+      "输入": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Softmax",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "ReLU",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "SiLU",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "MaxPool2d",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "UpsampleNearest2d",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Transpose及连续化",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Cast往返",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "NPU私有布局转换",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Concat",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "TopK及Gather",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BCEWithLogits",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Conv2d",
+      "输入": [
+        "bfloat16",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchNorm2d",
+      "输入": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Linear",
+      "输入": [
+        "bfloat16",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BatchMatMul",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "LayerNorm",
+      "输入": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "bfloat16",
+        "float32",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Softmax",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "ReLU",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "SiLU",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "MaxPool2d",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "UpsampleNearest2d",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Transpose及连续化",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Cast往返",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "NPU私有布局转换",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "Concat",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "TopK及Gather",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "BCEWithLogits",
+      "输入": [
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    }
+  ],
+  "CANN融合MSDA探针": [
+    {
+      "算子": "MMCV/ACLNN MSDA",
+      "输入": [
+        "float16",
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "MMCV/ACLNN MSDA",
+      "输入": [
+        "float16",
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "量化输入相同的 FP32 参照",
+      "精度": "float16",
+      "前向/value/坐标/权重 相对L2": [
+        0.00020746723748743534,
+        0.00020727830997202545,
+        0.00021154478599783033,
+        0.0002081610291497782
+      ]
+    },
+    {
+      "算子": "MMCV/ACLNN MSDA",
+      "输入": [
+        "bfloat16",
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "MMCV/ACLNN MSDA",
+      "输入": [
+        "bfloat16",
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "量化输入相同的 FP32 参照",
+      "精度": "bfloat16",
+      "前向/value/坐标/权重 相对L2": [
+        0.001661240472458303,
+        0.0016597138019278646,
+        0.0016634986968711019,
+        0.0016626585274934769
+      ]
+    }
+  ],
+  "grid_sample探针": [
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "float16",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "前向",
+      "状态": "失败",
+      "异常": "grid_sampler_2d:third_party/op-plugin/op_plugin/ops/opapi/StructKernelNpuOpApi_14.cpp:99 NPU function error: call aclnnGridSampler2D failed, error code is 161002\n[ERROR] 2026-11-27-09:34:18 (PID:29242, Device:0, RankID:-1) ERR00100 PTA call acl api failed.\n[PID: 29242] 2026-11-27-09:34:18.932.010 AclNN_Parameter_Error(EZ1001): Tensor grid expected dtype is DT_FLOAT16 but found DT_FLOAT.\n"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "float16",
+        "float32"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "float16",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "bfloat16",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "前向",
+      "状态": "失败",
+      "异常": "grid_sampler_2d:third_party/op-plugin/op_plugin/ops/opapi/StructKernelNpuOpApi_14.cpp:99 NPU function error: call aclnnGridSampler2D failed, error code is 161002\n[ERROR] 2026-11-27-09:34:19 (PID:29242, Device:0, RankID:-1) ERR00100 PTA call acl api failed.\n[PID: 29242] 2026-11-27-09:34:19.077.556 AclNN_Parameter_Error(EZ1001): Tensor grid expected dtype is DT_BFLOAT16 but found DT_FLOAT.\n"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "GridSample2D",
+      "输入": [
+        "bfloat16",
+        "float32"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float32",
+      "梯度类型": [
+        "bfloat16",
+        "float32"
+      ],
+      "有限": true,
+      "状态": "通过"
+    }
+  ],
+  "RoI补充探针": [
+    {
+      "算子": "RoIAlign",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "RoICrop",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "RoIAlign",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "RoICrop",
+      "输入": [
+        "float16",
+        "float16"
+      ],
+      "精度": "float16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "float16",
+      "梯度类型": [
+        "float16",
+        "float16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "RoIAlign",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "前向",
+      "状态": "失败",
+      "异常": "\"roi_align_forward_kernel\" not implemented for 'BFloat16'"
+    },
+    {
+      "算子": "RoICrop",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": false,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    },
+    {
+      "算子": "RoIAlign",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "前向",
+      "状态": "失败",
+      "异常": "\"roi_align_forward_kernel\" not implemented for 'BFloat16'"
+    },
+    {
+      "算子": "RoICrop",
+      "输入": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "精度": "bfloat16",
+      "autocast": true,
+      "阶段": "反向",
+      "输出": "bfloat16",
+      "梯度类型": [
+        "bfloat16",
+        "bfloat16"
+      ],
+      "有限": true,
+      "状态": "通过"
+    }
+  ],
+  "BF16接口的设备核记录": [
+    {
+      "设备核": "aclnnInplaceZero_ZerosLikeAiCore_ZerosLike",
+      "输入类型": "DT_BF16",
+      "输出类型": "DT_BF16",
+      "调用次数": 4
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttnFunction_CastAiCore_Cast",
+      "输入类型": "DT_BF16",
+      "输出类型": "FLOAT",
+      "调用次数": 3
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttnFunction_MultiScaleDeformableAttnFunction_MultiScaleDeformableAttnFunction",
+      "输入类型": "FLOAT;INT32;INT32;FLOAT;FLOAT",
+      "输出类型": "FLOAT",
+      "调用次数": 1
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttnFunction_CastAiCore_Cast",
+      "输入类型": "FLOAT",
+      "输出类型": "DT_BF16",
+      "调用次数": 1
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttentionGrad_TransposeAiCore_Transpose",
+      "输入类型": "DT_BF16;INT64",
+      "输出类型": "DT_BF16",
+      "调用次数": 2
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttentionGrad_CastAiCore_Cast",
+      "输入类型": "DT_BF16",
+      "输出类型": "FLOAT",
+      "调用次数": 4
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttentionGrad_MultiScaleDeformableAttentionGrad_MultiScaleDeformableAttentionGrad",
+      "输入类型": "FLOAT;INT32;INT32;FLOAT;FLOAT;FLOAT",
+      "输出类型": "FLOAT;FLOAT;FLOAT",
+      "调用次数": 1
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttentionGrad_TransposeAiCore_Transpose",
+      "输入类型": "FLOAT;INT64",
+      "输出类型": "FLOAT",
+      "调用次数": 2
+    },
+    {
+      "设备核": "aclnnMultiScaleDeformableAttentionGrad_CastAiCore_Cast",
+      "输入类型": "FLOAT",
+      "输出类型": "DT_BF16",
+      "调用次数": 3
+    }
+  ],
+  "MSDA坐标与权重精度对照": {
+    "方法": "batch 4，Q 500，8400 键，FP32 随机特征量化至各低精度，均匀随机坐标、softmax 权重和量化后的上游梯度相同。比较 MMCV 将坐标和权重转 value.dtype，与在进入 MMCV 前将 value 升 FP32 并保留原始 FP32 坐标和权重，参考输出同样转回 value.dtype。",
+    "测量": [
+      {
+        "dtype": "torch.float16",
+        "前向/value/坐标/权重 相对L2": [
+          0.013796994462609291,
+          0.013796466402709484,
+          0.16470739245414734,
+          0.01381590124219656
+        ]
+      },
+      {
+        "dtype": "torch.bfloat16",
+        "前向/value/坐标/权重 相对L2": [
+          0.10715938359498978,
+          0.10726598650217056,
+          0.3913764953613281,
+          0.10796137899160385
+        ]
+      }
+    ]
+  }
+}
