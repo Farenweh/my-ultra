@@ -10,8 +10,9 @@ import torch.nn.functional as F
 from torch import nn
 from torch.nn.init import constant_, trunc_normal_, xavier_uniform_
 
+from ultralytics.utils.attention import select_npu_attention_backend
 from ultralytics.utils.checks import IS_ASCEND
-from ultralytics.utils.torch_utils import TORCH_1_11
+from ultralytics.utils.torch_utils import TORCH_1_11, TORCH_2_4
 
 from .conv import Conv
 from .third_party.dinov3.dinov3.layers import LayerScale, RopePositionEmbedding, SelfAttentionBlock
@@ -798,6 +799,61 @@ class DeformableTransformerEncoder(nn.Module):
         return outputs
 
 
+class _DecoderSelfAttention(nn.MultiheadAttention):
+    """在昇腾训练中将去噪掩码以布尔形式传给 SDPA。"""
+
+    def forward(
+        self, query, key, value, key_padding_mask=None, need_weights=True, attn_mask=None,
+        average_attn_weights=True, is_causal=False,
+    ):
+        if (
+            query.device.type == "npu"
+            and self.training
+            and self.batch_first
+            and self._qkv_same_embed_dim
+            and self.bias_k is None and self.bias_v is None and not self.add_zero_attn
+            and self.dropout == 0
+            and (query.dtype in (torch.float16, torch.bfloat16) or torch.is_autocast_enabled("npu"))
+            and query is key
+            and query.ndim == 3
+            and value.shape == query.shape
+            and attn_mask is not None
+            and attn_mask.dtype == torch.bool
+            and attn_mask.shape == (query.shape[1], query.shape[1])
+            and key_padding_mask is None
+            and not need_weights
+            and not is_causal
+            and not torch.are_deterministic_algorithms_enabled()
+        ):
+            batch, length, dim = query.shape
+            # Q 和 K 来自同一输入，沿输出通道合并投影，保留 MHA 的参数及顺序。
+            qk_weight, v_weight = self.in_proj_weight.split((2 * dim, dim))
+            qk_bias, v_bias = self.in_proj_bias.split((2 * dim, dim)) if self.in_proj_bias is not None else (None, None)
+            q, k = F.linear(query, qk_weight, qk_bias).reshape(batch, length, 2, self.num_heads, self.head_dim).unbind(2)
+            v = F.linear(value, v_weight, v_bias).reshape(batch, length, self.num_heads, self.head_dim)
+            # 二维布尔去噪掩码与融合算子都以 True 表示屏蔽。inner_precise=2 处理整行屏蔽。
+            if (
+                1 < length <= 2048
+                and attn_mask.device == query.device
+                and self.head_dim <= 256 and self.head_dim % 16 == 0
+                and torch.backends.cuda.flash_sdp_enabled()
+                and select_npu_attention_backend(q, k, v, num_heads=self.num_heads, input_layout="BSND") == "training"
+            ):
+                attended = torch.ops.npu.npu_fusion_attention_v3(
+                    q, k, v, self.num_heads, "BSND",
+                    atten_mask=attn_mask.contiguous(), scale=self.head_dim**-0.5, inner_precise=2,
+                )[0]
+            else:
+                attended = F.scaled_dot_product_attention(
+                    q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attn_mask=~attn_mask
+                ).transpose(1, 2)
+            merged = attended.reshape(batch, length, dim)
+            return F.linear(merged, self.out_proj.weight, self.out_proj.bias), None
+        return super().forward(
+            query, key, value, key_padding_mask, need_weights, attn_mask, average_attn_weights, is_causal
+        )
+
+
 class DeformableTransformerDecoderLayer(nn.Module):
     """Deformable Transformer Decoder Layer inspired by PaddleDetection and Deformable-DETR implementations.
 
@@ -847,7 +903,8 @@ class DeformableTransformerDecoderLayer(nn.Module):
         super().__init__()
 
         # Self attention
-        self.self_attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout, batch_first=True)
+        attention = _DecoderSelfAttention if IS_ASCEND and TORCH_2_4 else nn.MultiheadAttention
+        self.self_attn = attention(d_model, n_heads, dropout=dropout, batch_first=True)
         self.dropout1 = nn.Dropout(dropout)
         self.norm1 = nn.LayerNorm(d_model)
 
