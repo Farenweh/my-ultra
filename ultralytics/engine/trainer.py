@@ -458,6 +458,35 @@ class BaseTrainer(CallbackHost):
             padding[key] = pad_bytes
         return padding
 
+    def _wrap_ddp(self):
+        """用训练任务的 DDP 配置包装当前模型。"""
+        if self.world_size <= 1:
+            return
+        # 编译时按任务选择静态图，以支持一次前向中重复使用参数的损失分支。
+        compiled = bool(self.args.compile)
+        ddp_kwargs = {"static_graph": self._get_ddp_static_graph()} if TORCH_1_11 else {}
+        ddp_kwargs["forward_sync_buffers" if TORCH_2_13 else "broadcast_buffers"] = False
+        padding = self._align_ddp_broadcast_buffers(self.model, self.world_size)
+        if padding and RANK in {-1, 0}:
+            LOGGER.info(
+                "DDP 广播缓冲区对齐填充："
+                + ", ".join(f"{device}/{dtype}: {pad_bytes}B" for (device, dtype), pad_bytes in padding.items())
+            )
+        self.model = nn.parallel.DistributedDataParallel(
+            self.model,
+            device_ids=[self.device.index],
+            find_unused_parameters=False if compiled else self._resolve_ddp_find_unused_parameters(self.model),
+            # Ascend 融合优化器会改写 p.grad data pointer，不能接收 DDP bucket view 梯度。
+            gradient_as_bucket_view=self._resolve_ddp_gradient_as_bucket_view(),
+            **ddp_kwargs,
+        )
+
+    def _gradient_sync_context(self, do_step: bool):
+        """Eager DDP 仅在累积窗口的最后一个微步同步，编译模式沿用逐步同步。"""
+        if self.world_size > 1 and not self.args.compile and not do_step:
+            return self.model.no_sync()
+        return nullcontext()
+
     def _resolve_val_batch_size(self, train_batch_size: int) -> int:
         """解析训练期间验证 dataloader 的 batch size。"""
         factor = getattr(self.args, "val_batch_factor", None)
@@ -682,26 +711,6 @@ class BaseTrainer(CallbackHost):
             self.model = DistillationModel(
                 student_model=self.model, teacher_model=load_checkpoint(self.args.distill_model)[0]
             )
-        if self.world_size > 1:
-            # static_graph=True permits params used >1 time per forward (e.g. flow_model in
-            # o2m+o2o pose loss branches) under torch.compile.
-            compiled = bool(self.args.compile)
-            ddp_kwargs = {"static_graph": self._get_ddp_static_graph()} if TORCH_1_11 else {}
-            ddp_kwargs["forward_sync_buffers" if TORCH_2_13 else "broadcast_buffers"] = False
-            padding = self._align_ddp_broadcast_buffers(self.model, self.world_size)
-            if padding and RANK in {-1, 0}:
-                LOGGER.info(
-                    "DDP buffer alignment padding: "
-                    + ", ".join(f"{device}/{dtype}: {pad_bytes}B" for (device, dtype), pad_bytes in padding.items())
-                )
-            self.model = nn.parallel.DistributedDataParallel(
-                self.model,
-                device_ids=[self.device.index],
-                find_unused_parameters=False if compiled else self._resolve_ddp_find_unused_parameters(self.model),
-                # Ascend 融合优化器会改写 p.grad data pointer，不能接收 DDP bucket view 梯度。
-                gradient_as_bucket_view=self._resolve_ddp_gradient_as_bucket_view(),
-                **ddp_kwargs,
-            )
 
         # Batch size
         if self.batch_size < 1 and RANK == -1:  # single-GPU only, estimate best batch size
@@ -760,6 +769,8 @@ class BaseTrainer(CallbackHost):
             )
 
         self._build_train_pipeline()
+        self._wrap_ddp()
+
         self.validator = self.get_validator()
         self.set_class_weights()  # compute class weights after dataloader is ready
         self.ema = ModelEMA(self.model, batch_scale=self._ema_batch_scale())  # 保留上游类别权重初始化顺序
@@ -861,11 +872,10 @@ class BaseTrainer(CallbackHost):
                             x["momentum"] = float(np.interp(ni, xi, [self.args.warmup_momentum, self.args.momentum]))
 
                 do_step = ni - last_opt_step >= self.accumulate
-                no_sync = self.world_size > 1 and not self.args.compile and not do_step  # all-reduce on steps only
 
                 # Forward
                 try:
-                    with self.model.no_sync() if no_sync else nullcontext():
+                    with self._gradient_sync_context(do_step):
                         with autocast(self.amp_enabled, device=self.device.type, dtype=self.amp_dtype):
                             batch = self.preprocess_batch(batch)
                             loss, self.loss_items = self._model_forward(batch)
