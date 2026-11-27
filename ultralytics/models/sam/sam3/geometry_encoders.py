@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ultralytics.nn.modules.utils import _get_clones
-from ultralytics.utils.ops import xywh2xyxy
+from ultralytics.utils.roi import roi_align_batched
 
 
 def is_right_padded(mask: torch.Tensor):
@@ -245,20 +245,7 @@ class SequenceGeometryEncoder(nn.Module):
             boxes_embed = proj
 
         if self.boxes_pool_project is not None:
-            H, W = img_feats.shape[-2:]
-
-            # Convert boxes to xyxy format and denormalize
-            boxes_xyxy = xywh2xyxy(boxes.to(img_feats.dtype))
-            scale = torch.tensor([W, H, W, H], dtype=boxes_xyxy.dtype)
-            scale = scale.to(device=boxes_xyxy.device, non_blocking=True)
-            scale = scale.view(1, 1, 4)
-            boxes_xyxy = boxes_xyxy * scale
-
-            # RoI align
-            # Scoped for import ultralytics speed: ROI align requires optional torchvision ops.
-            from torchvision.ops import roi_align
-
-            sampled = roi_align(img_feats, boxes_xyxy.transpose(0, 1).unbind(0), self.roi_size)
+            sampled = roi_align_batched(img_feats, boxes.transpose(0, 1), self.roi_size, normalized_cxcywh=True)
             assert list(sampled.shape) == [
                 bs * n_boxes,
                 self.d_model,
