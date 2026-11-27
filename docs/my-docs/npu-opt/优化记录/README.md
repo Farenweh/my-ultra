@@ -6,6 +6,8 @@
 
 | 主题 | 时间 | 状态 | 报告 | 结构化结果 |
 | --- | --- | --- | --- | --- |
+| CANN 统一 MSDA | 2026-11-27 | 单尺度和三尺度共用入口，含 910B2 上 FP16、BF16 精度和 RT-DETR-L 整步复测。 | [对比报告](采样算子/msda_cann_910b2.md) | [JSON](采样算子/msda_cann_910b2.json) |
+| MSDA / RoIAlign / RoICrop 训练优化 | 2026-11-27 | 910B2 上 RT-DETR-L 整步吞吐提升 2.84%，密集 MSDA 加速 1.86×，密集 RoICrop 加速 5.92× | [采样算子报告](./采样算子/sampling_910b2_report.md) | [JSON](./采样算子/sampling_910b2_results.json) |
 | YOLO11-L / RT-DETR-L 训练优化 | 2026-07-31 至 2026-08-02 | 6 项训练优化和 1 项 MSDA 正确性修复已进入代码 | [训练优化报告](./检测模型训练/报告/yolo11l_rtdetr_910b2_training_optimization_report.md) | [JSON](./检测模型训练/结果/yolo11l_rtdetr_910b2_results.json) |
 | PE-Spatial 全系列接入与 L/14 NPU 优化 | 2026-08-07 | 五档结构已接入；L/14 官方权重和 RoPE 快路径已验证 | [PE-Spatial 报告](./pe_spatial/pe_spatial_l14_910b2_report.md) | [JSON](./pe_spatial/pe_spatial_l14_910b2_results.json) |
 | C-RADIOv3 全系列接入与 L/16 NPU 优化 | 2026-08-07、2026-08-14 | 四档结构已接入；L/16 官方权重、CPE 缓存、Fusion Attention v3 及 FP32 已验证 | [C-RADIOv3 报告](./c_radio_v3/c_radio_v3_l16_910b2_report.md) | [JSON](./c_radio_v3/c_radio_v3_l16_910b2_results.json) |
