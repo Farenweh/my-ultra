@@ -255,10 +255,10 @@ def test_setup_train_resolves_ascend_runtime_modes(
 
 @pytest.mark.parametrize(
     ("closed", "opened", "expected"),
-    [(0.8, 1.0, False), (0.99, 1.0, True), (1.1, 1.0, True), (None, 1.0, True), (1.0, None, False), (None, None, True)],
+    [(0.8, 1.0, False), (0.99, 1.0, True), (1.1, 1.0, True), (None, 1.0, None), (1.0, None, None)],
 )
 def test_npu_format_benchmark_decision(monkeypatch, closed, opened, expected):
-    """比较相同输入的有效耗时，覆盖噪声区间和单侧、双侧失败。"""
+    """两次测速成功后才放置正式权重，任一候选失败立即报错。"""
     from contextlib import nullcontext
 
     from ultralytics.engine import npu_format
@@ -277,10 +277,21 @@ def test_npu_format_benchmark_decision(monkeypatch, closed, opened, expected):
     monkeypatch.setattr(npu_format, "_sample_batch", lambda *args: batch)
     monkeypatch.setattr(npu_format, "_preserve_rng", lambda *args: nullcontext())
     monkeypatch.setattr(npu_format, "_measure", measure)
-    monkeypatch.setattr(torch, "npu", SimpleNamespace(empty_cache=lambda: None), raising=False)
-    trainer = SimpleNamespace(train_loader=None, args=SimpleNamespace(seed=0), device=None, world_size=1)
-    assert npu_format._benchmark(trainer, 2, 0.01) is expected
-    assert seen == [False, True]
+    config = SimpleNamespace(allow_internal_format=None)
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(config=config, empty_cache=lambda: None), raising=False)
+    model = mock.Mock()
+    trainer = SimpleNamespace(train_loader=None, args=SimpleNamespace(seed=0), device=None, world_size=1, model=model)
+    if expected is None:
+        mode = "关闭" if closed is None else "开启"
+        with pytest.raises(RuntimeError, match=f"{mode}私有格式的候选失败：此候选运行失败"):
+            npu_format.select_internal_format(trainer, 2, 0.01)
+        model.to.assert_not_called()
+        assert seen == ([False] if closed is None else [False, True])
+    else:
+        npu_format.select_internal_format(trainer, 2, 0.01)
+        model.to.assert_called_once_with(trainer.device)
+        assert config.allow_internal_format is expected
+        assert seen == [False, True]
 
 
 def test_npu_format_probe_keeps_training_sampler():
@@ -350,6 +361,94 @@ def test_npu_format_ddp_times_complete_accumulation_windows(monkeypatch, compile
     assert duration == 5.0
     assert synced == ([compiled, compiled, True] * 5)
     assert steps == [3.0] * 5
+
+
+def test_npu_format_ddp_votes_after_one_rank_fails(monkeypatch):
+    """各 rank 收到同一候选的错误后中止通信组并向训练入口报错。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
+    from datetime import timedelta
+    from itertools import count
+
+    from ultralytics.engine import npu_format
+
+    store = torch.distributed.HashStore()
+    store.set_timeout(timedelta(seconds=5))
+    thread = threading.local()
+    backend = mock.Mock()
+    destroy_group = mock.Mock()
+    fake_dist = SimpleNamespace(
+        get_rank=lambda: thread.rank,
+        group=SimpleNamespace(WORLD=SimpleNamespace(_get_backend=lambda device: backend)),
+        destroy_process_group=destroy_group,
+    )
+    monkeypatch.setattr(npu_format, "dist", fake_dist)
+    monkeypatch.setattr(npu_format, "_monitor_probe", lambda trainer: nullcontext())
+    monkeypatch.setattr(npu_format, "_preserve_rng", lambda device: nullcontext())
+    monkeypatch.setattr(npu_format, "_sample_batch", lambda *args: {"img": torch.zeros(2, 1)})
+
+    def measure(trainer, batch, enabled, iterations, weight_decay):
+        assert enabled is False
+        with npu_format._local_phase(trainer):
+            if thread.rank == 1:
+                raise RuntimeError("候选准备失败")
+
+    monkeypatch.setattr(npu_format, "_measure", measure)
+
+    def run(rank):
+        thread.rank = rank
+        trainer = SimpleNamespace(
+            world_size=2,
+            device=None,
+            model=mock.Mock(),
+            train_loader=None,
+            args=SimpleNamespace(seed=0),
+            accumulate=1,
+            _format_store=store,
+            _format_votes=count(),
+        )
+        with pytest.raises(RuntimeError, match="关闭私有格式的候选失败：rank 1：RuntimeError: 候选准备失败"):
+            npu_format.select_internal_format(trainer, 2, 0.01)
+        trainer.model.to.assert_not_called()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(run, (0, 1)))
+    assert backend.abort_hccl_comm.call_count == destroy_group.call_count == 2
+
+
+@pytest.mark.skipif(os.name != "posix", reason="昇腾监测进程依赖 POSIX 管道和进程信号")
+@pytest.mark.parametrize("finished", [True, False])
+def test_npu_format_watchdog_bounds_stalled_worker(finished):
+    """独立 worker 无进展时被回收，已发完成标记的 worker 可继续工作。"""
+    import signal
+    from textwrap import dedent
+
+    from ultralytics.engine import _npu_format_watchdog
+
+    worker = dedent(
+        r"""
+        import os, subprocess, sys, time
+        watcher = subprocess.Popen(
+            [sys.executable, "-I", "-S", sys.argv[1], str(os.getpid()), "1", "0.4"], stdin=subprocess.PIPE
+        )
+        watcher.stdin.write("关闭 / 前反向及 DDP 通信\n".encode())
+        watcher.stdin.flush()
+        if sys.argv[2] == "True":
+            watcher.stdin.write(bytes([0]))
+            watcher.stdin.flush()
+        time.sleep(1.5)
+        watcher.stdin.close()
+        watcher.wait()
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", worker, _npu_format_watchdog.__file__, str(finished)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == (0 if finished else -signal.SIGKILL), result.stderr
+    assert ("rank 1 在「关闭 / 前反向及 DDP 通信」" in result.stderr) is not finished
 
 
 def test_npu_format_preserves_explicit_disable(monkeypatch):
