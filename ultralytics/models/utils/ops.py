@@ -67,6 +67,17 @@ class HungarianMatcher(nn.Module):
         self.alpha = alpha
         self.gamma = gamma
 
+    @staticmethod
+    def _cost_to_cpu(cost: torch.Tensor) -> torch.Tensor:
+        """同步回传匹配代价，供 CPU 求解器立即读取。"""
+        if cost.device.type == "npu":
+            # 锁页内存可由 TorchNPU 的主机分配器复用，避免并发 D2H 时临时准备普通内存页。
+            # 临时修复，跟踪 https://gitcode.com/cann/driver/issues/256
+            # 修复版驱动部署后，在 910B2 八卡、每卡 batch=24 下复测 C.cpu() 的回传长尾和训练吞吐。
+            # 若普通回传的长尾消失且训练吞吐与锁页路径相当，可移除此提交并恢复 C.cpu()。
+            return torch.empty_like(cost, device="cpu", pin_memory=True).copy_(cost)
+        return cost.cpu()
+
     def forward(
         self,
         pred_bboxes: torch.Tensor,
@@ -139,7 +150,7 @@ class HungarianMatcher(nn.Module):
         C = torch.nan_to_num(C, nan=0.0, posinf=0.0, neginf=0.0)
 
         # 代价矩阵复用上游逐图计算，仅合并 CPU 匹配索引的张量构造。
-        C_np = C.cpu().numpy()
+        C_np = self._cost_to_cpu(C).numpy()
         indices = [linear_sum_assignment(c[:, :n]) for c, n in zip(C_np, gt_groups)]
         match_lengths = [len(src_idx) for src_idx, _ in indices]
         total_matches = sum(match_lengths)

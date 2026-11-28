@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 import torch
 import torch.nn.functional as F
 from scipy.optimize import linear_sum_assignment
@@ -112,3 +113,31 @@ def test_hungarian_matcher_matches_reference_softmax():
 
     assert len(expected) == len(actual)
     assert all(torch.equal(src_a, src_b) and torch.equal(dst_a, dst_b) for (src_a, dst_a), (src_b, dst_b) in zip(expected, actual))
+
+
+@pytest.mark.skipif(not hasattr(torch, "npu") or not torch.npu.is_available(), reason="需要可用的昇腾 NPU")
+@pytest.mark.parametrize(("use_fl", "dtype"), [(True, torch.float16), (False, torch.bfloat16)])
+def test_npu_hungarian_pinned_copy_preserves_indices(monkeypatch, use_fl, dtype):
+    """在非默认流上检查立即读回、并列代价、空图和 GT 多于 query 时的匹配索引。"""
+    gen = torch.Generator().manual_seed(42)
+    matcher = HungarianMatcher(use_fl=use_fl)
+    groups = [0, 3, 11]
+    with torch.npu.stream(torch.npu.Stream()):
+        boxes = torch.rand(3, 8, 4, generator=gen).to("npu", dtype)
+        scores = torch.randn(3, 8, 5, generator=gen).to("npu", dtype)
+        targets = torch.rand(sum(groups), 4, generator=gen).to("npu")
+        classes = torch.randint(5, (sum(groups),), generator=gen).to("npu")
+        boxes[:, 1] = boxes[:, 0]
+        scores[:, 1] = scores[:, 0]
+        host_scores = matcher._cost_to_cpu(scores)
+        assert host_scores.is_pinned()
+        assert torch.equal(host_scores, scores.cpu())
+        with monkeypatch.context() as old:
+            old.setattr(HungarianMatcher, "_cost_to_cpu", staticmethod(torch.Tensor.cpu))
+            expected = matcher(boxes, scores, targets, classes, groups)
+        actual = matcher(boxes, scores, targets, classes, groups)
+
+    assert len(actual) == len(expected) == len(groups)
+    for (src, dst), (expected_src, expected_dst) in zip(actual, expected):
+        assert torch.equal(src, expected_src)
+        assert torch.equal(dst, expected_dst)
