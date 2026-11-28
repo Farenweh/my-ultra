@@ -188,7 +188,7 @@ class TaskAlignedAssigner(nn.Module):
 
         return target_labels, target_bboxes, target_scores, fg_mask.bool(), target_gt_idx
 
-    def get_pos_mask(self, pd_scores, pd_bboxes, gt_labels, gt_bboxes, anc_points, mask_gt, **extra):
+    def get_pos_mask(self, pd_scores, pd_bboxes, gt_labels, gt_bboxes, anc_points, mask_gt, mask_in_gts=None, **extra):
         """Get positive mask for each ground truth box.
 
         Args:
@@ -205,7 +205,8 @@ class TaskAlignedAssigner(nn.Module):
             align_metric (torch.Tensor): Alignment metric with shape (bs, max_num_obj, h*w).
             overlaps (torch.Tensor): Overlaps between predicted vs ground truth boxes with shape (bs, max_num_obj, h*w).
         """
-        mask_in_gts = self.select_candidates_in_gts(anc_points, gt_bboxes, mask_gt)
+        if mask_in_gts is None:
+            mask_in_gts = self.select_candidates_in_gts(anc_points, gt_bboxes, mask_gt)
         # Get anchor_align metric, (b, max_num_obj, h*w)
         align_metric, overlaps = self.get_box_metrics(
             pd_scores, pd_bboxes, gt_labels, gt_bboxes, mask_in_gts * mask_gt, **extra
@@ -238,7 +239,9 @@ class TaskAlignedAssigner(nn.Module):
         mask_gt = mask_gt.bool()  # b, max_num_obj, h*w
         shape = self.bs, self.n_max_boxes, na
         if pd_scores.device.type == "npu":
-            indices = mask_gt.nonzero(as_tuple=True)
+            indices = extra.get("candidate_indices")
+            if indices is None:
+                indices = mask_gt.nonzero(as_tuple=True)
             b, g, a = indices
             iou = self.iou_calculation(gt_bboxes[b, g], pd_bboxes[b, a])
             overlaps = pd_bboxes.new_zeros(shape)

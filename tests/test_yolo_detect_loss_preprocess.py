@@ -42,6 +42,27 @@ def test_v8_detection_loss_preprocess_empty_targets():
     assert out.shape == (3, 0, 5)
 
 
+def test_positive_l1_preserves_rectangular_normalization_and_gradients():
+    """在矩形图上对照先归一化再取正样本的 L1，覆盖背景梯度和空批次。"""
+    from ultralytics.utils.loss import BboxLoss
+    from ultralytics.utils.tal import bbox2dist
+
+    criterion = BboxLoss(reg_max=1)
+    stride = torch.tensor([[8.0], [16.0], [32.0]])
+    anchors = torch.tensor([[1.0, 2.0], [3.0, 4.0], [2.0, 2.0]])
+    boxes = torch.tensor([0.0, 0.0, 5.0, 6.0]).expand(2, 3, 4)
+    scores = torch.ones(2, 3, 1)
+    pred = torch.ones(2, 3, 4, requires_grad=True)
+    imgsz = torch.tensor([320.0, 640.0])
+    for mask in (torch.tensor([[True, False, True], [False, True, False]]), torch.zeros(2, 3, dtype=torch.bool)):
+        _, actual = criterion(pred, boxes, anchors, boxes, scores, scores.sum(), mask, imgsz, stride)
+        scale = imgsz[[1, 0, 1, 0]]
+        target = bbox2dist(anchors, boxes) * stride / scale
+        expected = ((pred * stride / scale - target).abs().mean(-1)[mask]).sum() / scores.sum()
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(torch.autograd.grad(actual, pred)[0], torch.autograd.grad(expected, pred)[0])
+
+
 @pytest.mark.skipif(not hasattr(torch, "npu") or not torch.npu.is_available(), reason="需要昇腾设备")
 def test_npu_sparse_assignment_matches_dense_metrics():
     """检查两种分支共用的候选索引，包括完全无候选的图和半精度分类分数。"""
@@ -62,6 +83,7 @@ def test_npu_sparse_assignment_matches_dense_metrics():
         dense_iou[indices] = assigner.iou_calculation(boxes[b, g], predictions[b, a])
         squared = dense_iou * dense_iou
         expected = dense_scores.sqrt() * (squared * squared) * squared
-        metric, overlap = assigner.get_box_metrics(scores, predictions, labels, boxes, mask)
-        torch.testing.assert_close(metric, expected, rtol=0, atol=0)
-        torch.testing.assert_close(overlap, dense_iou, rtol=0, atol=0)
+        for kwargs in ({}, {"candidate_indices": indices}):
+            metric, overlap = assigner.get_box_metrics(scores, predictions, labels, boxes, mask, **kwargs)
+            torch.testing.assert_close(metric, expected, rtol=0, atol=0)
+            torch.testing.assert_close(overlap, dense_iou, rtol=0, atol=0)

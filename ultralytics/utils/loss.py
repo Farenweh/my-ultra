@@ -150,16 +150,17 @@ class BboxLoss(nn.Module):
             loss_dfl = self.dfl_loss(pred_dist[fg_mask].view(-1, self.dfl_loss.reg_max), target_ltrb[fg_mask]) * weight
             loss_dfl = loss_dfl.sum() / target_scores_sum
         else:
-            target_ltrb = bbox2dist(anchor_points, target_bboxes)
-            # normalize ltrb by image size
-            target_ltrb = target_ltrb * stride
+            # 仅正样本贡献 L1，先取正样本再换算坐标，避免在两条检测分支上写回整幅特征图。
+            anchor_idx = fg_mask[1]
+            pos_stride = stride[anchor_idx]
+            target_ltrb = bbox2dist(anchor_points[anchor_idx], target_bboxes[fg_mask]) * pos_stride
             target_ltrb[..., 0::2] /= imgsz[1]
             target_ltrb[..., 1::2] /= imgsz[0]
-            pred_dist = pred_dist * stride
+            pred_dist = pred_dist[fg_mask] * pos_stride
             pred_dist[..., 0::2] /= imgsz[1]
             pred_dist[..., 1::2] /= imgsz[0]
             loss_dfl = (
-                F.l1_loss(pred_dist[fg_mask], target_ltrb[fg_mask], reduction="none").mean(-1, keepdim=True) * weight
+                F.l1_loss(pred_dist, target_ltrb, reduction="none").mean(-1, keepdim=True) * weight
             )
             loss_dfl = loss_dfl.sum() / target_scores_sum
 
@@ -439,8 +440,21 @@ class v8DetectionLoss:
             # pred_dist = (pred_dist.view(b, a, c // 4, 4).softmax(2) * self.proj.type(pred_dist.dtype).view(1, 1, -1, 1)).sum(2)
         return dist2bbox(pred_dist, anchor_points, xywh=False)
 
+    def _prepare_detection_targets(self, preds, batch):
+        """按检测头的实际尺寸整理 GT，两条端到端检测分支可共用这些只读张量。"""
+        scores = preds["scores"]
+        imgsz = scores.new_tensor(preds["feats"][0].shape[2:]) * self.stride[0]
+        targets = torch.cat((batch["batch_idx"].view(-1, 1), batch["cls"].view(-1, 1), batch["bboxes"]), 1)
+        scale = imgsz[[1, 0, 1, 0]]
+        if "gt_groups" in batch and type(self).preprocess is v8DetectionLoss.preprocess:
+            targets = self.preprocess(targets.to(self.device), scores.shape[0], scale, gt_groups=batch["gt_groups"])
+        else:
+            targets = self.preprocess(targets.to(self.device), scores.shape[0], scale)
+        labels, boxes = targets.split((1, 4), 2)
+        return imgsz, labels, boxes, boxes.sum(2, keepdim=True).gt_(0.0)
+
     def get_assigned_targets_and_loss(
-        self, preds: dict[str, torch.Tensor], batch: dict[str, Any], **assign_kwargs
+        self, preds: dict[str, torch.Tensor], batch: dict[str, Any], *, prepared_targets=None, **assign_kwargs
     ) -> tuple:
         """Calculate the box, cls, and dfl losses and return them with the assigned targets.
 
@@ -456,17 +470,9 @@ class v8DetectionLoss:
         anchor_points, stride_tensor = self.get_anchor_points_and_stride(preds["feats"])
 
         dtype = pred_scores.dtype
-        batch_size = pred_scores.shape[0]
-        imgsz = torch.tensor(preds["feats"][0].shape[2:], device=self.device, dtype=dtype) * self.stride[0]
-
-        # Targets
-        targets = torch.cat((batch["batch_idx"].view(-1, 1), batch["cls"].view(-1, 1), batch["bboxes"]), 1)
-        if "gt_groups" in batch and type(self).preprocess is v8DetectionLoss.preprocess:
-            targets = self.preprocess(targets.to(self.device), batch_size, imgsz[[1, 0, 1, 0]], gt_groups=batch["gt_groups"])
-        else:
-            targets = self.preprocess(targets.to(self.device), batch_size, scale_tensor=imgsz[[1, 0, 1, 0]])
-        gt_labels, gt_bboxes = targets.split((1, 4), 2)  # cls, xyxy
-        mask_gt = gt_bboxes.sum(2, keepdim=True).gt_(0.0)
+        imgsz, gt_labels, gt_bboxes, mask_gt = (
+            self._prepare_detection_targets(preds, batch) if prepared_targets is None else prepared_targets
+        )
 
         # Pboxes
         pred_bboxes = self.bbox_decode(anchor_points, pred_distri)  # xyxy, (b, h*w, 4)
@@ -526,11 +532,11 @@ class v8DetectionLoss:
         return self.loss(self.parse_output(preds), batch)
 
     def loss(
-        self, preds: dict[str, torch.Tensor], batch: dict[str, torch.Tensor]
+        self, preds: dict[str, torch.Tensor], batch: dict[str, torch.Tensor], **assign_kwargs
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         """Calculate detection loss using assigned targets."""
         batch_size = preds["boxes"].shape[0]
-        loss, loss_detach = self.get_assigned_targets_and_loss(preds, batch)[1:]
+        loss, loss_detach = self.get_assigned_targets_and_loss(preds, batch, **assign_kwargs)[1:]
         return loss * batch_size, loss_detach
 
 
@@ -1363,8 +1369,25 @@ class E2ELoss:
         """Calculate the weighted one-to-many plus one-to-one loss, with loss items from the one-to-one branch."""
         preds = self.one2many.parse_output(preds)
         one2many, one2one = preds["one2many"], preds["one2one"]
-        loss_one2many = self.one2many.loss(one2many, batch)
-        loss_one2one = self.one2one.loss(one2one, batch)
+        shared = {}
+        if (
+            type(self.one2many) is type(self.one2one) is v8DetectionLoss
+            and one2many["scores"].device.type == "npu"
+            and type(self.one2many.assigner) is type(self.one2one.assigner) is TaskAlignedAssigner
+            and self.one2many.assigner.stride == self.one2one.assigner.stride
+            and one2many["scores"].device == one2one["scores"].device
+            and one2many["scores"].dtype == one2one["scores"].dtype
+            and [x.shape for x in one2many["feats"]] == [x.shape for x in one2one["feats"]]
+        ):
+            targets = self.one2many._prepare_detection_targets(one2many, batch)
+            shared["prepared_targets"] = targets
+            _, _, boxes, valid = targets
+            if boxes.shape[1]:
+                anchors, stride = self.one2many.get_anchor_points_and_stride(one2many["feats"])
+                mask = self.one2many.assigner.select_candidates_in_gts(anchors * stride, boxes, valid)
+                shared.update(mask_in_gts=mask, candidate_indices=(mask * valid).bool().nonzero(as_tuple=True))
+        loss_one2many = self.one2many.loss(one2many, batch, **shared)
+        loss_one2one = self.one2one.loss(one2one, batch, **shared)
         return loss_one2many[0] * self.o2m + loss_one2one[0] * self.o2o, loss_one2one[1]
 
     def update(self) -> None:
