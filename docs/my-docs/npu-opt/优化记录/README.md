@@ -7,6 +7,8 @@
 | 主题 | 时间 | 状态 | 报告 | 结构化结果 |
 | --- | --- | --- | --- | --- |
 | BF16 SyncBatchNorm 与 DDP 测速故障 | 2026-11-28 | CANN BF16 前向补丁已撤回，历史双卡数值、短训和故障注入结果 | [定位与验证](./检测模型训练/报告/syncbn_bf16_910b2.md) | [JSON](./检测模型训练/结果/syncbn_bf16_910b2.json) |
+| 四模型的私有格式与每卡批量 | 2026-11-28 | FP16 同卡开关对照、COCO128 训练吞吐和 RT-DETR-L 算子采集 | [批量与私有格式](./检测模型训练/报告/four_detectors_internal_format_910b2.md) | [JSON](./检测模型训练/结果/four_detectors_internal_format_910b2.json) |
+| YOLO26-L、RT-DETR-L 及两种冻结 DINOv3-L 检测器 | 2026-11-27 | 单卡交错计时、每卡批量与存储格式对照、真实训练器和 HCCL 双卡短训 | [四模型训练报告](./检测模型训练/报告/four_detectors_910b2.md) | [JSON](./检测模型训练/结果/four_detectors_910b2.json) |
 | CANN 统一 MSDA | 2026-11-27 | 单尺度和三尺度共用入口，含 910B2 上 FP16、BF16 精度和 RT-DETR-L 整步复测。 | [对比报告](采样算子/msda_cann_910b2.md) | [JSON](采样算子/msda_cann_910b2.json) |
 | MSDA / RoIAlign / RoICrop 训练优化 | 2026-11-27 | 910B2 上 RT-DETR-L 整步吞吐提升 2.84%，密集 MSDA 加速 1.86×，密集 RoICrop 加速 5.92× | [采样算子报告](./采样算子/sampling_910b2_report.md) | [JSON](./采样算子/sampling_910b2_results.json) |
 | YOLO11-L / RT-DETR-L 训练优化 | 2026-07-31 至 2026-08-02 | 6 项训练优化和 1 项 MSDA 正确性修复已进入代码 | [训练优化报告](./检测模型训练/报告/yolo11l_rtdetr_910b2_training_optimization_report.md) | [JSON](./检测模型训练/结果/yolo11l_rtdetr_910b2_results.json) |
@@ -40,6 +42,7 @@
 - 每次启动或断点恢复都会重新选择。测速使用独立数据 worker、随机状态和临时权重，结束后建立正式优化器、DDP 和 EMA。任一 rank 显式指定的格式在所有 rank 生效，互相冲突的设置会报错。
 - 多卡启动测速期间，各 rank 通过 CPU store 汇总候选准备和数值检查结果。若 rank 卡在设备调用或 HCCL 内，独立进程会记录格式、rank 和最后一个测速阶段，终止该 worker，交由分布式启动器回收作业。无进展时限默认为 300 秒，可用 `ULTRALYTICS_NPU_FORMAT_TIMEOUT` 调整。
 - 910B2、CANN 9.2.0 上，双卡 YOLO26-L 在每卡 4 张、FP16、累积 2 次时自动选了关闭。用相同的 COCO128 样本顺序分别强制开关，正式训练微步中位耗时为关闭 169.47 ms、开启 232.78 ms。BF16 SyncBatchNorm 的历史验证见[定位与验证](./检测模型训练/报告/syncbn_bf16_910b2.md)。
+- YOLO11-L 沿用既有 Eager、`TASK_QUEUE_ENABLE=2`、私有格式和 FP16 配置。YOLO26-L、RT-DETR-L 及两种冻结 DINOv3-L 检测器可按每卡批量和数值要求选择存储格式，见[四模型训练报告](./检测模型训练/报告/four_detectors_910b2.md)。
 - 固定 shape 的孤立 Conv-BN-ReLU 块可以参考历史报告评估 NPUGraph，但不能把微基准收益直接外推到完整检测模型。
 - 当前代码未保留 2026-08-03 的临时 Inductor 兼容层，不应在 YOLO11-L 或 RT-DETR-L 生产训练中启用 `reduce-overhead`。
 
