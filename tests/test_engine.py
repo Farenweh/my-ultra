@@ -345,6 +345,68 @@ def test_npu_format_ddp_times_complete_accumulation_windows(monkeypatch, compile
     assert steps == [3.0] * 5
 
 
+def test_npu_format_ddp_votes_after_one_rank_fails(monkeypatch):
+    """各 rank 通过 CPU store 看到相同的失败原因，下个候选可以继续。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+    from itertools import count
+
+    from ultralytics.engine import npu_format
+
+    store = torch.distributed.HashStore()
+    store.set_timeout(timedelta(seconds=5))
+    thread = threading.local()
+    monkeypatch.setattr(npu_format.dist, "get_rank", lambda: thread.rank)
+
+    def run(rank):
+        thread.rank = rank
+        trainer = SimpleNamespace(world_size=2, _format_store=store, _format_votes=count())
+        with pytest.raises(npu_format._ProbeUnavailable, match="rank 1：RuntimeError: 候选准备失败"):
+            with npu_format._local_phase(trainer):
+                if rank == 1:
+                    raise RuntimeError("候选准备失败")
+        with npu_format._local_phase(trainer):
+            pass
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(run, (0, 1)))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="昇腾监测进程依赖 POSIX 管道和进程信号")
+@pytest.mark.parametrize("finished", [True, False])
+def test_npu_format_watchdog_bounds_stalled_worker(finished):
+    """独立 worker 无进展时被回收，已发完成标记的 worker 可继续工作。"""
+    import signal
+    from textwrap import dedent
+
+    from ultralytics.engine import _npu_format_watchdog
+
+    worker = dedent(
+        r"""
+        import os, subprocess, sys, time
+        watcher = subprocess.Popen(
+            [sys.executable, "-I", "-S", sys.argv[1], str(os.getpid()), "1", "0.4"], stdin=subprocess.PIPE
+        )
+        watcher.stdin.write("关闭 / 前反向及 DDP 通信\n".encode())
+        watcher.stdin.flush()
+        if sys.argv[2] == "True":
+            watcher.stdin.write(bytes([0]))
+            watcher.stdin.flush()
+        time.sleep(1.5)
+        watcher.stdin.close()
+        watcher.wait()
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", worker, _npu_format_watchdog.__file__, str(finished)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == (0 if finished else -signal.SIGKILL), result.stderr
+    assert ("rank 1 在「关闭 / 前反向及 DDP 通信」" in result.stderr) is not finished
+
+
 def test_npu_format_preserves_explicit_disable(monkeypatch):
     """兼容既有训练脚本使用非 1 字符串显式关闭私有格式。"""
     from ultralytics.engine.npu_format import configure_internal_format
