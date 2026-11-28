@@ -1,0 +1,199 @@
+# Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
+"""在正式优化器和 DDP 建立前，按当前训练负载选择昇腾存储格式。"""
+
+import gc
+import math
+import os
+import random
+import statistics
+import time
+from contextlib import contextmanager
+from copy import copy, deepcopy
+
+import numpy as np
+import torch
+from torch import distributed as dist
+
+from ultralytics.utils import LOGGER
+from ultralytics.utils.checks import check_amp
+from ultralytics.utils.torch_utils import ModelEMA, autocast
+
+
+def configure_internal_format(device, world_size):
+    """在每次训练启动时读取覆盖值，返回本次是否需要测速。"""
+    value = os.getenv("USE_ASCEND_INTERNAL_FORMAT")
+    on = value == "1"
+    off = value is not None and not on  # 沿用分支既有的环境变量解析规则
+    if world_size > 1:
+        # 某个 rank 有显式设置时所有 rank 均遵从；不同节点的冲突配置必须同时报错。
+        flags = torch.tensor([off, on], dtype=torch.int32, device=device)
+        dist.all_reduce(flags, op=dist.ReduceOp.MAX)
+        off, on = flags.tolist()
+    if off and on:
+        raise ValueError("各 rank 的 USE_ASCEND_INTERNAL_FORMAT 设置冲突，请统一为 0 或 1。")
+    torch.npu.config.allow_internal_format = not off
+    if off or on:
+        LOGGER.info(f"昇腾私有格式由 USE_ASCEND_INTERNAL_FORMAT={int(on)} 指定，跳过测速")
+    return not (off or on)
+
+
+@contextmanager
+def _preserve_rng(device):
+    """每个候选从同一随机状态出发，并恢复正式训练的随机序列。"""
+    python_state, numpy_state = random.getstate(), np.random.get_state()
+    try:
+        with torch.random.fork_rng(devices=[device.index], device_type="npu"):
+            yield
+    finally:
+        random.setstate(python_state)
+        np.random.set_state(numpy_state)
+
+
+def _sample_batch(loader, seed):
+    """用独立的 worker 和生成器取一个完整批次，隔离增强状态和正式采样器。"""
+    generator = torch.Generator().manual_seed(seed)
+    if not len(loader):
+        raise ValueError("训练加载器没有可用批次")
+    # 复制采样器及其随机状态，复用数据集，保留分片、矩形分组和不足整批的行为。
+    sampler = deepcopy(loader.batch_sampler, {id(loader.dataset): loader.dataset})
+    indices = next(iter(sampler))
+    (batch,) = torch.utils.data.DataLoader(
+        loader.dataset,
+        batch_sampler=[indices],
+        collate_fn=loader.collate_fn,
+        num_workers=1,
+        generator=generator,
+        worker_init_fn=loader.worker_init_fn,
+    )
+    return batch
+
+
+def _backward(probe, batch, do_step):
+    """以正式训练的损失缩放和梯度同步策略运行一个微步。"""
+    with probe._gradient_sync_context(do_step):
+        with autocast(probe.amp_enabled, device="npu", dtype=probe.amp_dtype):
+            loss, _ = probe._model_forward(batch.copy())
+            loss = loss.sum() * probe._get_ddp_loss_scale()
+        probe.scaler.scale(loss).backward()
+    return loss.detach()
+
+
+def _measure_ddp_cycles(probe, batch):
+    """在完整梯度累积窗口上计时，取各窗口最慢 rank 的耗时。"""
+    accumulate = probe.accumulate
+    warmup = math.ceil(4 / accumulate)
+    measured = max(3, math.ceil(5 / accumulate))
+    times = []
+    torch.npu.synchronize(probe.device)
+    for cycle in range(warmup + measured):
+        dist.barrier()
+        torch.npu.synchronize(probe.device)
+        start = time.perf_counter()
+        for micro in range(accumulate):
+            loss = _backward(probe, batch, do_step=micro + 1 == accumulate)
+        probe.optimizer_step()
+        torch.npu.synchronize(probe.device)
+        if cycle >= warmup:
+            times.append((time.perf_counter() - start) / accumulate)
+    durations = torch.tensor(times, dtype=torch.float32, device=probe.device)
+    dist.all_reduce(durations, op=dist.ReduceOp.MAX)
+    return statistics.median(durations.tolist()), loss
+
+
+def _measure_single(probe, batch):
+    """单卡按梯度累积次数摊分优化器和 EMA 的耗时。"""
+    times = []
+    for step in range(9):
+        torch.npu.synchronize(probe.device)
+        start = time.perf_counter()
+        loss = _backward(probe, batch, do_step=True)
+        if probe.accumulate > 1:
+            torch.npu.synchronize(probe.device)
+        backward_end = time.perf_counter()
+        probe.optimizer_step()
+        torch.npu.synchronize(probe.device)
+        end = time.perf_counter()
+        if step >= 4:
+            times.append(backward_end - start + (end - backward_end) / probe.accumulate)
+    return statistics.median(times), loss
+
+
+def _measure(trainer, raw_batch, enabled, iterations, weight_decay):
+    """在临时模型、优化器及 EMA 上复现正式训练的设备布局和并行策略。"""
+    import torch_npu
+
+    torch.npu.config.allow_internal_format = enabled
+    probe = copy(trainer)
+    probe.args = copy(trainer.args)  # optimizer=auto 会回写训练参数
+    probe.model = deepcopy(trainer.model).to(probe.device)
+    if not enabled and probe.amp_enabled and (trainer.world_size <= 1 or dist.get_rank() == 0):
+        with _preserve_rng(probe.device):
+            if not check_amp(probe.model, probe.amp_dtype):
+                raise ValueError("当前精度的 AMP 检查未通过")
+    probe.optimizer = probe.build_optimizer(
+        probe.model,
+        name=probe.args.optimizer,
+        lr=probe.args.lr0,
+        momentum=probe.args.momentum,
+        decay=weight_decay,
+        iterations=iterations,
+    )
+    probe.scaler = torch_npu.npu.amp.GradScaler(enabled=trainer.scaler.is_enabled(), init_scale=1.0)
+    probe._wrap_ddp()
+    probe.set_class_weights()
+    probe.ema = ModelEMA(probe.model, batch_scale=probe._ema_batch_scale())
+    probe._model_train()
+    with autocast(probe.amp_enabled, device="npu", dtype=probe.amp_dtype):
+        batch = probe.preprocess_batch(deepcopy(raw_batch))
+    if probe.world_size > 1:
+        duration, loss = _measure_ddp_cycles(probe, batch)
+    else:
+        duration, loss = _measure_single(probe, batch)
+    if not torch.isfinite(loss).item() or probe.scaler.get_scale() < 1.0:
+        raise ValueError("测速期间损失或梯度出现非有限值")
+    return duration
+
+
+def _benchmark(trainer, iterations, weight_decay):
+    batch = _sample_batch(trainer.train_loader, trainer.args.seed)
+    size = len(batch["img"])
+    LOGGER.info(f"昇腾私有格式测速：每卡 batch={size}，输入形状={tuple(batch['img'].shape)}")
+    if trainer.world_size > 1:
+        LOGGER.info(f"使用 {trainer.world_size} 个 DDP rank，每 {trainer.accumulate} 个微步执行一次优化器更新")
+    times = {}
+    for enabled in (False, True):
+        try:
+            with _preserve_rng(trainer.device):
+                times[enabled] = _measure(trainer, batch, enabled, iterations, weight_decay)
+            LOGGER.info(f"昇腾私有格式{'开启' if enabled else '关闭'}：{times[enabled] * 1000:.2f} ms/训练微步")
+        except Exception as error:
+            if trainer.world_size > 1:
+                raise
+            LOGGER.warning(f"昇腾私有格式{'开启' if enabled else '关闭'}测速失败：{error}")
+        gc.collect()
+        torch.npu.empty_cache()
+    if len(times) == 2:
+        # 关闭需节省超过 2% 的时间，避免微小的计时波动改变原默认值。
+        return times[False] >= 0.98 * times[True]
+    if times:
+        return next(iter(times))
+    LOGGER.warning("两种私有格式均未取得有效计时，沿用默认开启")
+    return True
+
+
+def select_internal_format(trainer, iterations, weight_decay):
+    """各 rank 以本地训练分片和相同的候选顺序测速，再按全局结果放置正式权重。"""
+    enabled = True
+    start = time.perf_counter()
+    try:
+        trainer.model.cpu()
+        with _preserve_rng(trainer.device):
+            enabled = _benchmark(trainer, iterations, weight_decay)
+    except Exception as error:
+        if trainer.world_size > 1:
+            raise
+        LOGGER.warning(f"昇腾私有格式测速未完成，沿用默认开启：{error}")
+    torch.npu.config.allow_internal_format = enabled
+    trainer.model = trainer.model.to(trainer.device)
+    elapsed = time.perf_counter() - start
+    LOGGER.info(f"昇腾私有格式自动选择：{'开启' if enabled else '关闭'}，启动测速耗时 {elapsed:.1f} 秒")

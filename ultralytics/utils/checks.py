@@ -1307,6 +1307,7 @@ if IS_ASCEND:
         None if "USE_ASCEND_FUSED_GRAD_CLIP" not in os.environ else os.environ["USE_ASCEND_FUSED_GRAD_CLIP"] == "1"
     )
     USE_ASCEND_JIT_COMPILE: bool | None = get_ascend_jit_compile()
+    # 保留导入时的配置供既有调用方读取，训练器在每次启动时重新解析这个环境变量。
     USE_ASCEND_INTERNAL_FORMAT: bool | None = (
         None if "USE_ASCEND_INTERNAL_FORMAT" not in os.environ else os.environ["USE_ASCEND_INTERNAL_FORMAT"] == "1"
     )

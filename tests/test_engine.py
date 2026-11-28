@@ -219,23 +219,9 @@ def test_setup_train_resolves_ascend_runtime_modes(
 ):
     """验证训练启动时仅显式 0/1 会设置 JIT，并独立解析私有格式。"""
     trainer = object.__new__(BaseTrainer)
-    trainer.resume = False
-    trainer.args = SimpleNamespace(
-        amp=False,
-        quantize=None,
-        channels_last=False,
-        compile=False,
-        distill_model=None,
-        freeze=None,
-        imgsz=32,
-    )
-    trainer.batch_size = 1
-    trainer.device = torch.device("cpu")
-    trainer.model = torch.nn.Linear(2, 2)
-    trainer.setup_model = lambda: None
-    trainer.set_model_attributes = lambda: None
+    trainer.device = SimpleNamespace(type="npu")
     trainer.world_size = 1
-
+    trainer.setup_model = mock.Mock(side_effect=RuntimeError("已配置运行模式"))
     compile_modes = []
     npu_config = SimpleNamespace(allow_internal_format=None)
     fake_npu = SimpleNamespace(
@@ -243,22 +229,131 @@ def test_setup_train_resolves_ascend_runtime_modes(
         set_compile_mode=lambda **kwargs: compile_modes.append(kwargs["jit_compile"]),
     )
     monkeypatch.setattr(trainer_module, "IS_ASCEND", True)
-    monkeypatch.setattr(trainer_module, "PROFILE", "")
-    monkeypatch.setattr(trainer_module, "RANK", -1)
     if jit_setting is None:
         monkeypatch.delenv("USE_ASCEND_JIT_COMPILE", raising=False)
     else:
         monkeypatch.setenv("USE_ASCEND_JIT_COMPILE", jit_setting)
-    monkeypatch.setattr(trainer_module, "USE_ASCEND_INTERNAL_FORMAT", internal_setting, raising=False)
-    monkeypatch.setattr(trainer_module, "attempt_compile", lambda model, **kwargs: model)
+    if internal_setting is None:
+        monkeypatch.delenv("USE_ASCEND_INTERNAL_FORMAT", raising=False)
+    else:
+        monkeypatch.setenv("USE_ASCEND_INTERNAL_FORMAT", str(int(internal_setting)))
     monkeypatch.setattr(torch, "npu", fake_npu, raising=False)
-    trainer._build_train_pipeline = lambda: (_ for _ in ()).throw(RuntimeError("runtime modes configured"))
-
-    with pytest.raises(RuntimeError, match="runtime modes configured"):
+    with pytest.raises(RuntimeError, match="已配置运行模式"):
         trainer._setup_train()
 
     assert compile_modes == expected_jit_calls
     assert npu_config.allow_internal_format is expected_internal
+    assert trainer._autotune_npu_format is (internal_setting is None)
+
+
+@pytest.mark.parametrize(
+    ("closed", "opened", "expected"),
+    [(0.8, 1.0, False), (0.99, 1.0, True), (1.1, 1.0, True), (None, 1.0, True), (1.0, None, False), (None, None, True)],
+)
+def test_npu_format_benchmark_decision(monkeypatch, closed, opened, expected):
+    """比较相同输入的有效耗时，覆盖噪声区间和单侧、双侧失败。"""
+    from contextlib import nullcontext
+
+    from ultralytics.engine import npu_format
+
+    batch = {"img": torch.zeros(2, 1)}
+    seen = []
+
+    def measure(trainer, raw_batch, enabled, iterations, weight_decay):
+        assert raw_batch is batch
+        seen.append(enabled)
+        value = opened if enabled else closed
+        if value is None:
+            raise RuntimeError("此候选运行失败")
+        return value
+
+    monkeypatch.setattr(npu_format, "_sample_batch", lambda *args: batch)
+    monkeypatch.setattr(npu_format, "_preserve_rng", lambda *args: nullcontext())
+    monkeypatch.setattr(npu_format, "_measure", measure)
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(empty_cache=lambda: None), raising=False)
+    trainer = SimpleNamespace(train_loader=None, args=SimpleNamespace(seed=0), device=None, world_size=1)
+    assert npu_format._benchmark(trainer, 2, 0.01) is expected
+    assert seen == [False, True]
+
+
+def test_npu_format_probe_keeps_training_sampler():
+    """测速应使用实际分片批量，并保持正式加载器的随机顺序。"""
+    from torch.utils.data import DataLoader, SubsetRandomSampler
+
+    from ultralytics.engine.npu_format import _sample_batch
+
+    generator = torch.Generator().manual_seed(17)
+    sampler = SubsetRandomSampler([5, 7, 9], generator=generator)
+    loader = DataLoader(torch.arange(24), batch_size=8, sampler=sampler, generator=generator)
+    state = generator.get_state()
+    batch = _sample_batch(loader, seed=42)
+    assert sorted(batch.tolist()) == [5, 7, 9]
+    assert torch.equal(generator.get_state(), state)
+    assert torch.equal(batch, _sample_batch(loader, seed=42))
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_npu_format_ddp_times_complete_accumulation_windows(monkeypatch, compiled):
+    """同一窗口内保留梯度，按训练配置同步，并先取各窗口最慢 rank 再取中位数。"""
+    from contextlib import contextmanager, nullcontext
+
+    from ultralytics.engine import npu_format
+
+    probe = object.__new__(BaseTrainer)
+    probe.world_size, probe.accumulate = 2, 3
+    probe.args, probe.device = SimpleNamespace(compile=compiled), torch.device("cpu")
+    probe.amp_enabled, probe.amp_dtype = False, None
+    parameter = torch.nn.Parameter(torch.tensor(1.0))
+    synced, steps = [], []
+    probe.model = SimpleNamespace(sync=True)
+
+    @contextmanager
+    def no_sync():
+        probe.model.sync = False
+        try:
+            yield
+        finally:
+            probe.model.sync = True
+
+    def forward(batch):
+        synced.append(probe.model.sync)
+        return parameter * batch["value"], {}
+
+    def update():
+        steps.append(parameter.grad.item())
+        parameter.grad = None
+
+    def reduce(times, op):
+        assert op == torch.distributed.ReduceOp.MAX
+        torch.testing.assert_close(times, torch.tensor([2.0, 5.0, 1.0]))
+        times.copy_(times.maximum(torch.tensor([6.0, 1.0, 2.0])))
+
+    probe.model.no_sync = no_sync
+    probe._model_forward, probe.optimizer_step = forward, update
+    probe._get_ddp_loss_scale = lambda: 1
+    probe.scaler = SimpleNamespace(scale=lambda loss: loss)
+    # 两个预热窗口只取起始时间，随后三个窗口的每微步耗时依次为 2、5、1。
+    clock = iter([0, 0, 0, 6, 6, 21, 21, 24])
+    monkeypatch.setattr(npu_format, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    monkeypatch.setattr(npu_format, "autocast", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(synchronize=lambda device: None), raising=False)
+    monkeypatch.setattr(npu_format.dist, "barrier", lambda: None)
+    monkeypatch.setattr(npu_format.dist, "all_reduce", reduce)
+    duration, _ = npu_format._measure_ddp_cycles(probe, {"value": 1.0})
+    assert duration == 5.0
+    assert synced == ([compiled, compiled, True] * 5)
+    assert steps == [3.0] * 5
+
+
+def test_npu_format_preserves_explicit_disable(monkeypatch):
+    """兼容既有训练脚本使用非 1 字符串显式关闭私有格式。"""
+    from ultralytics.engine.npu_format import configure_internal_format
+
+    config = SimpleNamespace(allow_internal_format=True)
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(config=config), raising=False)
+    monkeypatch.setenv("USE_ASCEND_INTERNAL_FORMAT", "False")
+    assert configure_internal_format(None, 1) is False
+    assert config.allow_internal_format is False
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, None), ("0", False), ("1", True)])

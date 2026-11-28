@@ -69,7 +69,6 @@ if IS_ASCEND:
         USE_ASCEND_DDP_BUFFER_ALIGN,
         USE_ASCEND_FUSED_GRAD_CLIP,
         USE_ASCEND_FUSED_OPTIMIZER,
-        USE_ASCEND_INTERNAL_FORMAT,
         USE_ASCEND_JIT_COMPILE as USE_ASCEND_JIT_COMPILE,  # 兼容导入时读取配置的调用方
     )
 
@@ -532,6 +531,11 @@ class BaseTrainer(CallbackHost):
                 if self.args.iters_per_epoch
                 else math.ceil(len(self.train_loader.dataset) / max(self.batch_size, self.args.nbs))
             ) * self.epochs
+            if getattr(self, "_autotune_npu_format", False):
+                from ultralytics.engine.npu_format import select_internal_format
+
+                select_internal_format(self, iterations, weight_decay)
+                self._autotune_npu_format = False
             self.optimizer = self.build_optimizer(
                 model=self.model,
                 name=self.args.optimizer,
@@ -609,6 +613,14 @@ class BaseTrainer(CallbackHost):
 
     def _setup_train(self):
         """Configure model, optimizer, dataloaders, and training utilities before the training loop."""
+        if IS_ASCEND and self.device.type == "npu":
+            from ultralytics.engine.npu_format import configure_internal_format
+
+            jit_compile = get_ascend_jit_compile()
+            if jit_compile is not None:
+                torch.npu.set_compile_mode(jit_compile=jit_compile)
+            self._autotune_npu_format = configure_internal_format(self.device, self.world_size)
+            LOGGER.info(f"昇腾 JIT 编译配置：{jit_compile if jit_compile is not None else '沿用 TorchNPU 当前设置'}")
         ckpt = self.setup_model()
         if self.resume and ckpt:
             init_seeds(self.args.seed + 2 + RANK + ckpt.get("epoch", -1), deterministic=self.args.deterministic)
@@ -750,22 +762,6 @@ class BaseTrainer(CallbackHost):
                 with_modules="modules" in PROFILE,
                 with_flops=False,
                 experimental_config=experimental_config,
-            )
-
-        # NPU optimize
-        if IS_ASCEND:
-            jit_compile = get_ascend_jit_compile()
-            internal_format = USE_ASCEND_INTERNAL_FORMAT is not False
-            if jit_compile is not None:
-                torch.npu.set_compile_mode(jit_compile=jit_compile)
-            torch.npu.config.allow_internal_format = internal_format
-            LOGGER.info(
-                colorstr(
-                    "bold",
-                    "blue",
-                    f"昇腾 JIT 编译配置：{jit_compile if jit_compile is not None else '沿用 TorchNPU 当前设置'}\n"
-                    + f"Ascend internal format: {'enabled' if internal_format else 'disabled'}",
-                )
             )
 
         self._build_train_pipeline()
