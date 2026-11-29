@@ -418,8 +418,10 @@ class RepConv(nn.Module):
         Returns:
             (torch.Tensor): Output tensor.
         """
-        id_out = 0 if self.bn is None else self.bn(x)
-        return self.act(self.conv1(x) + self.conv2(x) + id_out)
+        if self.bn is None:
+            return self.act(self.conv1(x) + self.conv2(x))
+        identity = self.bn(x)
+        return self.act(self.conv1(x) + self.conv2(x) + identity)
 
     def get_equivalent_kernel_bias(self):
         """Calculate equivalent kernel and bias by fusing convolutions.
