@@ -12,7 +12,7 @@ from torch import nn
 
 from ultralytics.utils.checks import IS_ASCEND
 from ultralytics.utils.metrics import CITYSCAPES_WEIGHT, OKS_SIGMA, RLE_WEIGHT
-from ultralytics.utils.npu import scatter_nd_update_
+from ultralytics.utils.npu import nonzero_indices, scatter_nd_update_
 from ultralytics.utils.ops import crop_mask, xywh2xyxy, xyxy2xywh
 from ultralytics.utils.tal import (
     PoseTaskAlignedAssigner,
@@ -139,7 +139,7 @@ class BboxLoss(nn.Module):
         stride: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute CIoU and DFL (or L1 when reg_max <= 1) losses for bounding boxes."""
-        fg_mask = fg_mask.nonzero(as_tuple=True)  # index once; long-index gathers and their backward do not sync
+        fg_mask = nonzero_indices(fg_mask)
         weight = target_scores[fg_mask].sum(-1, keepdim=True)
         iou = bbox_iou(pred_bboxes[fg_mask], target_bboxes[fg_mask], xywh=False, CIoU=True)
         loss_iou = ((1.0 - iou) * weight).sum() / target_scores_sum
@@ -1385,7 +1385,9 @@ class E2ELoss:
             if boxes.shape[1]:
                 anchors, stride = self.one2many.get_anchor_points_and_stride(one2many["feats"])
                 mask = self.one2many.assigner.select_candidates_in_gts(anchors * stride, boxes, valid)
-                shared.update(mask_in_gts=mask, candidate_indices=(mask * valid).bool().nonzero(as_tuple=True))
+                # 两个检测头使用相同的有效锚点，同时共享布尔掩码和连续坐标。
+                mask.logical_and_(valid.bool())
+                shared.update(valid_candidates=mask, candidate_indices=nonzero_indices(mask))
         loss_one2many = self.one2many.loss(one2many, batch, **shared)
         loss_one2one = self.one2one.loss(one2one, batch, **shared)
         return loss_one2many[0] * self.o2m + loss_one2one[0] * self.o2o, loss_one2one[1]

@@ -7,6 +7,7 @@ from torch import nn
 
 from . import LOGGER
 from .metrics import bbox_iou, probiou
+from .npu import nonzero_indices
 from .ops import crop_mask, xywh2xyxy, xywhr2xyxyxyxy, xyxy2xywh
 from .torch_utils import TORCH_1_11, autocast
 
@@ -188,7 +189,10 @@ class TaskAlignedAssigner(nn.Module):
 
         return target_labels, target_bboxes, target_scores, fg_mask.bool(), target_gt_idx
 
-    def get_pos_mask(self, pd_scores, pd_bboxes, gt_labels, gt_bboxes, anc_points, mask_gt, mask_in_gts=None, **extra):
+    def get_pos_mask(
+        self, pd_scores, pd_bboxes, gt_labels, gt_bboxes, anc_points, mask_gt,
+        mask_in_gts=None, valid_candidates=None, **extra
+    ):
         """Get positive mask for each ground truth box.
 
         Args:
@@ -198,6 +202,7 @@ class TaskAlignedAssigner(nn.Module):
             gt_bboxes (torch.Tensor): Ground truth boxes with shape (bs, n_max_boxes, 4).
             anc_points (torch.Tensor): Anchor points with shape (num_total_anchors, 2).
             mask_gt (torch.Tensor): Mask for valid ground truth boxes with shape (bs, n_max_boxes, 1).
+            valid_candidates (torch.Tensor, optional): 两个检测头共享的有效 GT 与框内锚点的交集。
             **extra (torch.Tensor): Batch-first tensors passed through to `pair_overlaps`.
 
         Returns:
@@ -205,16 +210,18 @@ class TaskAlignedAssigner(nn.Module):
             align_metric (torch.Tensor): Alignment metric with shape (bs, max_num_obj, h*w).
             overlaps (torch.Tensor): Overlaps between predicted vs ground truth boxes with shape (bs, max_num_obj, h*w).
         """
-        if mask_in_gts is None:
-            mask_in_gts = self.select_candidates_in_gts(anc_points, gt_bboxes, mask_gt)
+        if valid_candidates is None:
+            if mask_in_gts is None:
+                mask_in_gts = self.select_candidates_in_gts(anc_points, gt_bboxes, mask_gt)
+            valid_candidates = mask_in_gts * mask_gt.bool()
         # Get anchor_align metric, (b, max_num_obj, h*w)
         align_metric, overlaps = self.get_box_metrics(
-            pd_scores, pd_bboxes, gt_labels, gt_bboxes, mask_in_gts * mask_gt, **extra
+            pd_scores, pd_bboxes, gt_labels, gt_bboxes, valid_candidates, **extra
         )
         # Get topk_metric mask, (b, max_num_obj, h*w)
         mask_topk = self.select_topk_candidates(align_metric, topk_mask=mask_gt.expand(-1, -1, self.topk).bool())
         # Merge all mask to a final mask, (b, max_num_obj, h*w)
-        mask_pos = mask_topk.mul_(mask_in_gts).mul_(mask_gt.bool())
+        mask_pos = mask_topk.mul_(valid_candidates)
 
         return mask_pos, align_metric, overlaps
 
@@ -241,7 +248,7 @@ class TaskAlignedAssigner(nn.Module):
         if pd_scores.device.type == "npu":
             indices = extra.get("candidate_indices")
             if indices is None:
-                indices = mask_gt.nonzero(as_tuple=True)
+                indices = nonzero_indices(mask_gt)
             b, g, a = indices
             iou = self.iou_calculation(gt_bboxes[b, g], pd_bboxes[b, a])
             overlaps = pd_bboxes.new_zeros(shape)
