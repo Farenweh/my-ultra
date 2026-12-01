@@ -419,8 +419,13 @@ class TaskAlignedAssigner(nn.Module):
         # Anchors assigned to multiple gt_bboxes keep the highest overlap; a no-op when there are none, without a sync
         mask_multi_gts = (fg_mask.unsqueeze(1) > 1).expand(-1, n_max_boxes, -1)  # (b, n_max_boxes, h*w)
         max_overlaps_idx = overlaps.max(1).indices  # (b, h*w)
-        is_max_overlaps = torch.zeros(mask_pos.shape, dtype=mask_pos.dtype, device=mask_pos.device)
-        is_max_overlaps.scatter_(1, max_overlaps_idx.unsqueeze(1), 1)
+        if mask_pos.device.type == "npu":
+            # 沿目标轴构造每个锚点的唯一获选位置，避开标量 scatter 在中间维的两次整张量转置。
+            box_ids = torch.arange(n_max_boxes, device=mask_pos.device).view(1, -1, 1)
+            is_max_overlaps = box_ids == max_overlaps_idx.unsqueeze(1)
+        else:
+            is_max_overlaps = torch.zeros(mask_pos.shape, dtype=mask_pos.dtype, device=mask_pos.device)
+            is_max_overlaps.scatter_(1, max_overlaps_idx.unsqueeze(1), 1)
         mask_pos = torch.where(mask_multi_gts, is_max_overlaps, mask_pos)  # (b, n_max_boxes, h*w)
 
         if self.topk2 != self.topk:
@@ -430,8 +435,13 @@ class TaskAlignedAssigner(nn.Module):
             topk_idx = torch.zeros(mask_pos.shape, dtype=mask_pos.dtype, device=mask_pos.device)  # update mask_pos
             topk_idx.scatter_(-1, max_overlaps_idx, 1.0)
             mask_pos *= topk_idx
-        # Column max gives fg flag + gt idx; NPU aclnnMaxDim lacks INT8 through CANN 9.1.1; cast 0/1 mask to int64
-        fg_mask, target_gt_idx = (mask_pos.to(torch.int64) if mask_pos.device.type == "npu" else mask_pos).max(-2)
+        if mask_pos.device.type == "npu":
+            # FP16 可精确表示全部 8 位整数，按列取首个最大值后再恢复前景标志的原返回类型。
+            dtype = torch.float16 if mask_pos.dtype in (torch.bool, torch.int8, torch.uint8) else torch.int64
+            fg_mask, target_gt_idx = mask_pos.to(dtype).max(-2)
+            fg_mask = fg_mask.long()
+        else:
+            fg_mask, target_gt_idx = mask_pos.max(-2)
         return target_gt_idx, fg_mask, mask_pos
 
 
