@@ -14,6 +14,14 @@ from ultralytics.utils.checks import IS_ASCEND
 _torch_npu = None
 
 
+def nonzero_indices(mask: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """一次收集各维下标，避免 NPU 在每次高级索引读写时重新切分坐标列。"""
+    indices = mask.nonzero(as_tuple=True)
+    if mask.device.type == "npu":
+        return tuple(index.contiguous() for index in indices)
+    return indices
+
+
 def _get_torch_npu():
     """仅在真正选择NPU自有算子时导入torch_npu。"""
     global _torch_npu

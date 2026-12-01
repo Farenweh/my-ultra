@@ -64,7 +64,8 @@ def test_positive_l1_preserves_rectangular_normalization_and_gradients():
 
 
 @pytest.mark.skipif(not hasattr(torch, "npu") or not torch.npu.is_available(), reason="需要昇腾设备")
-def test_npu_sparse_assignment_matches_dense_metrics():
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_npu_sparse_assignment_matches_dense_metrics(dtype):
     """检查两种分支共用的候选索引，包括完全无候选的图和半精度分类分数。"""
     from ultralytics.utils.tal import TaskAlignedAssigner
 
@@ -73,7 +74,7 @@ def test_npu_sparse_assignment_matches_dense_metrics():
     boxes = torch.tensor([[[0, 0, 4, 4], [2, 2, 5, 5]], [[0, 0, 0, 0], [0, 0, 0, 0]]], dtype=torch.float32).npu()
     predictions = boxes[0, [0, 1, 0]].repeat(2, 1, 1)
     labels = torch.tensor([[[1], [2]], [[0], [0]]]).npu()
-    scores = torch.linspace(0.05, 0.95, 18).reshape(2, 3, 3).half().npu()
+    scores = torch.linspace(0.05, 0.95, 18).reshape(2, 3, 3).to(dtype).npu()
     valid = torch.tensor([[[1, 0, 1], [1, 1, 0]], [[0, 0, 0], [0, 0, 0]]], dtype=torch.bool).npu()
     for mask in (valid, torch.zeros_like(valid)):
         indices = mask.nonzero(as_tuple=True)
@@ -107,3 +108,28 @@ def test_npu_assignment_conflicts_match_cpu(num_boxes, topk2):
     actual = assigner.select_highest_overlaps(mask.npu(), overlaps.npu(), num_boxes, metrics.npu())
     for got, expected in zip(actual, (indices, foreground.long(), assigned)):
         torch.testing.assert_close(got.cpu(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not hasattr(torch, "npu") or not torch.npu.is_available(), reason="需要昇腾设备")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_npu_nonzero_indices_preserve_gathers_and_gradients(dtype):
+    """按非空、单点和空掩码检查两维及三维坐标的顺序、下游损失与反向。"""
+    from ultralytics.utils.npu import nonzero_indices
+
+    for shape in ((3, 17), (2, 5, 17)):
+        pattern = torch.arange(torch.Size(shape).numel()).reshape(shape).transpose(-2, -1)
+        for mask in ((pattern % 3 == 0), pattern == 1, pattern < 0):
+            mask = mask.npu()
+            indices = nonzero_indices(mask)
+            reference = mask.nonzero(as_tuple=True)
+            for got, want in zip(indices, reference):
+                assert got.is_contiguous() and got.dtype == torch.long
+                torch.testing.assert_close(got, want, rtol=0, atol=0)
+            values = torch.arange(mask.numel() * 2, dtype=torch.float32).reshape(*mask.shape, 2).to("npu", dtype)
+            values.requires_grad_()
+            expected = values[reference].float().square().sum()
+            actual = values[indices].float().square().sum()
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+            torch.testing.assert_close(
+                torch.autograd.grad(actual, values)[0], torch.autograd.grad(expected, values)[0], rtol=0, atol=0
+            )
