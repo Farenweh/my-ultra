@@ -285,6 +285,9 @@ source "$ENV_SCRIPT"
 mamba activate "$MAMBA_ENV"
 
 cd "$REMOTE_REPO_DIR"
+if [[ -x "${CONDA_PREFIX:-}/bin/ascend-train" ]]; then
+  exec "$CONDA_PREFIX/bin/ascend-train" "$TRAIN_ENTRYPOINT" "$@"
+fi
 exec python "$TRAIN_ENTRYPOINT" "$@"
 REMOTE_SCRIPT
   } | ssh "${SSH_OPTS[@]}" "$REMOTE" "$remote_command"
@@ -302,6 +305,9 @@ run_local() {
   mamba activate "$MAMBA_ENV"
 
   cd "$LOCAL_REPO_DIR"
+  if [[ -x "${CONDA_PREFIX:-}/bin/ascend-train" ]]; then
+    exec "$CONDA_PREFIX/bin/ascend-train" "$TRAIN_ENTRYPOINT" "$@"
+  fi
   exec python "$TRAIN_ENTRYPOINT" "$@"
 }
 
