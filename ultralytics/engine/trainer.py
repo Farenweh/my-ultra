@@ -31,7 +31,7 @@ from torch import nn, optim
 from ultralytics import __version__
 from ultralytics.cfg import _YOLO_CLI_COMMAND, get_cfg, get_save_dir
 from ultralytics.data.utils import check_cls_dataset, check_det_dataset, convert_ndjson_to_yolo_if_needed
-from ultralytics.engine.runtime import CallbackHost, initialize_distributed_runtime
+from ultralytics.engine.runtime import CallbackHost, ProgressLossReadback, initialize_distributed_runtime
 from ultralytics.nn.distill_model import DistillationModel
 from ultralytics.nn.tasks import load_checkpoint
 from ultralytics.optim import MuSGD
@@ -465,6 +465,14 @@ class BaseTrainer(CallbackHost):
         compiled = bool(self.args.compile)
         ddp_kwargs = {"static_graph": self._get_ddp_static_graph()} if TORCH_1_11 else {}
         ddp_kwargs["forward_sync_buffers" if TORCH_2_13 else "broadcast_buffers"] = False
+        bucket_view = self._resolve_ddp_gradient_as_bucket_view()
+        if TORCH_2_13 and self.device.type == "npu" and not compiled and not bucket_view:
+            from ultralytics.engine.npu_format import supports_batched_grad_copy
+
+            # 独立梯度在桶就绪时批量复制和缩放，融合优化器可以继续持有原梯度存储。
+            ddp_kwargs["batched_grad_copy"] = (
+                os.getenv("USE_ASCEND_DDP_BATCHED_GRAD_COPY", "1") == "1" and supports_batched_grad_copy(self.device)
+            )
         padding = self._align_ddp_broadcast_buffers(self.model, self.world_size)
         if padding and RANK in {-1, 0}:
             LOGGER.info(
@@ -476,7 +484,7 @@ class BaseTrainer(CallbackHost):
             device_ids=[self.device.index],
             find_unused_parameters=False if compiled else self._resolve_ddp_find_unused_parameters(self.model),
             # Ascend 融合优化器会改写 p.grad data pointer，不能接收 DDP bucket view 梯度。
-            gradient_as_bucket_view=self._resolve_ddp_gradient_as_bucket_view(),
+            gradient_as_bucket_view=bucket_view,
             **ddp_kwargs,
         )
 
@@ -798,6 +806,11 @@ class BaseTrainer(CallbackHost):
             self._setup_ddp()
         self._setup_train()
         self._log_vram_target_config()
+        progress_losses = (
+            ProgressLossReadback(self.device, self.accelerator)
+            if RANK == 0 and self.world_size > 1 and self.device.type == "npu"
+            else None
+        )
 
         nb = self.iters_per_epoch  # logical batches per epoch
         nw = self._get_warmup_iterations(nb)
@@ -893,6 +906,8 @@ class BaseTrainer(CallbackHost):
                                 else {k: (self.tloss[k] * i + v) / (i + 1) for k, v in self.loss_items.items()}
                             )
 
+                        if progress_losses is not None and not pbar.disable:
+                            progress_losses.submit(self.tloss)
                         # Backward
                         self.scaler.scale(self.loss).backward()
                 except RuntimeError as e:
@@ -949,17 +964,20 @@ class BaseTrainer(CallbackHost):
 
                 # Log
                 if RANK in {-1, 0}:
-                    loss_length = len(self.tloss)
-                    pbar.set_description(
-                        ("%11s" * 2 + "%11.4g" * (2 + loss_length))
-                        % (
-                            f"{epoch + 1}/{self.epochs}",
-                            f"{self._get_memory():.3g}G",  # (GB) GPU memory util
-                            *self.tloss.values(),  # losses
-                            batch.get("cls", batch["img"]).shape[0],  # no. of instances
-                            batch["img"].shape[-1],  # imgsz, i.e 640
+                    if not pbar.disable:
+                        display_losses = (
+                            progress_losses.values(self.tloss) if progress_losses is not None else self.tloss.values()
                         )
-                    )
+                        pbar.set_description(
+                            ("%11s" * 2 + "%11.4g" * (2 + len(self.tloss)))
+                            % (
+                                f"{epoch + 1}/{self.epochs}",
+                                f"{self._get_memory():.3g}G",  # (GB) GPU memory util
+                                *display_losses,
+                                batch.get("cls", batch["img"]).shape[0],  # no. of instances
+                                batch["img"].shape[-1],  # imgsz, i.e 640
+                            )
+                        )
                     if self.args.plots and ni in self.plot_idx:
                         self.plot_training_samples(batch, ni)
 

@@ -23,6 +23,28 @@ from ultralytics.utils.checks import check_amp
 from ultralytics.utils.torch_utils import ModelEMA, _get_distributed_store, autocast
 
 
+def supports_batched_grad_copy(device):
+    """检查 DDP 能否在当前格式配置下双向复制梯度，包括物理分块的梯度。"""
+    import torch_npu
+
+    if torch_npu._C._npu_getOption("ALLOW_INTERNAL_FORMAT") != b"enable":
+        return True
+    with torch.no_grad():
+        plain = torch.zeros((1, 3, 2, 2), device=device, dtype=torch.float32)
+        try:
+            blocked = torch_npu.npu_format_cast(plain, 3)  # NC1HWC0
+            if torch_npu.get_npu_format(blocked) != 3:
+                return False
+            torch._foreach_copy_([plain], [blocked])
+            torch._foreach_copy_([blocked], [plain])
+        except RuntimeError as error:
+            message = str(error).lower()
+            if "format" in message and ("not support" in message or "unsupported" in message):
+                return False
+            raise
+    return True
+
+
 def configure_internal_format(device, world_size):
     """在每次训练启动时读取覆盖值，返回本次是否需要测速。"""
     value = os.getenv("USE_ASCEND_INTERNAL_FORMAT")
