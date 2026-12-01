@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -7,11 +8,72 @@ import pytest
 import torch
 import torch.nn as nn
 
+import ultralytics.engine.npu_format as npu_format_module
 import ultralytics.engine.trainer as trainer_module
 import ultralytics.engine.validator as validator_module
 from ultralytics.engine.trainer import BaseTrainer
 from ultralytics.engine.validator import BaseValidator
 from ultralytics.models.rtdetr.train import RTDETRTrainer
+
+
+@pytest.mark.parametrize("wait,legacy", [(None, None), ("0", None), ("1", None), (None, "1"), ("0", "1")])
+def test_npu_process_group_preserves_wait_policy(monkeypatch, wait, legacy):
+    from ultralytics.engine import runtime
+
+    for key, value in (("TORCH_HCCL_BLOCKING_WAIT", wait), ("HCCL_BLOCKING_WAIT", legacy)):
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    monkeypatch.setenv("HCCL_CONNECT_TIMEOUT", "75")
+    selected = []
+    monkeypatch.setattr(runtime, "torch", SimpleNamespace(device=lambda kind, index: (kind, index)))
+
+    def init_process_group(**kwargs):
+        assert kwargs["backend"] == "hccl" and kwargs["device_id"] == ("npu", 5)
+        assert os.getenv("TORCH_HCCL_BLOCKING_WAIT") == wait
+        assert os.getenv("HCCL_BLOCKING_WAIT") == legacy
+        assert os.getenv("HCCL_CONNECT_TIMEOUT") == "75"
+
+    runtime.initialize_distributed_runtime(
+        device_type="npu", device_spec="npu:3,5", local_rank=1, rank=1, world_size=2,
+        dist_module=SimpleNamespace(init_process_group=init_process_group),
+        accelerator_resolver=lambda device: SimpleNamespace(set_device=selected.append),
+    )
+    assert selected == [5]
+
+
+def test_progress_loss_readback_tracks_current_metrics(monkeypatch):
+    from ultralytics.engine.runtime import ProgressLossReadback
+
+    events = []
+    event = SimpleNamespace(record=lambda stream: events.append("提交"), synchronize=lambda: events.append("完成"))
+    device = torch.device("cpu")
+    reader = ProgressLossReadback(device, SimpleNamespace(Event=lambda: event, current_stream=lambda dev: None))
+    allocate = torch.empty_like
+    monkeypatch.setattr(torch, "empty_like", lambda sample, **kwargs: allocate(sample, device=kwargs["device"]))
+    losses = {"框": torch.tensor(3.0, requires_grad=True), "类别": torch.tensor(5.0)}
+    reader.submit(losses)
+    assert events == ["提交"] and reader.values(losses) == [3.0, 5.0]
+    host = reader.host
+    reader.submit(losses)
+    losses["类别"].add_(2)
+    assert list(reader.values(losses)) == [3.0, 7.0] and reader.host is host
+    reader.submit(losses)
+    losses["框"] = torch.tensor(2.0)
+    assert list(reader.values(losses)) == [2.0, 7.0]
+    for metrics in (
+        {},
+        {"框": 5.0},
+        {"框": torch.ones(2)},
+        {"框": torch.ones(()), "类别": torch.ones((), dtype=torch.float16)},
+    ):
+        before = list(events)
+        reader.submit(metrics)
+        assert events == before and list(reader.values(metrics)) == list(metrics.values())
+    reader.submit(losses)
+    reader.submit({"总损失": torch.tensor(2.0)})
+    assert tuple(reader.host.shape) == (1,) and events[-3:] == ["提交", "完成", "提交"]
 
 
 class RTDETRDetectionModel(nn.Module):
@@ -306,6 +368,70 @@ def test_resolve_ddp_gradient_as_bucket_view_disabled_for_possible_ascend_fused_
     monkeypatch.setattr(trainer_module, "USE_ASCEND_FUSED_OPTIMIZER", setting, raising=False)
 
     assert BaseTrainer._resolve_ddp_gradient_as_bucket_view() is False
+
+
+@pytest.mark.parametrize(
+    ("device", "recent", "compiled", "bucket_view", "setting", "expected"),
+    [
+        ("npu", True, False, False, None, True),
+        ("npu", True, False, False, "0", False),
+        ("npu", True, False, False, "1", True),
+        ("npu", False, False, False, None, None),
+        ("npu", True, True, False, None, None),
+        ("npu", True, False, True, None, None),
+        ("cuda", True, False, False, None, None),
+        ("cpu", True, False, False, None, None),
+    ],
+)
+def test_wrap_ddp_batched_grad_copy(monkeypatch, device, recent, compiled, bucket_view, setting, expected):
+    """仅在支持的昇腾 eager DDP 独立梯度路径选择批量复制。"""
+    trainer = object.__new__(BaseTrainer)
+    trainer.world_size = 8
+    trainer.device = SimpleNamespace(type=device, index=0)
+    trainer.args = SimpleNamespace(compile=compiled)
+    trainer.model = nn.Linear(3, 5)
+    captured = {}
+
+    def wrap(model, **kwargs):
+        captured.update(kwargs)
+        return model
+
+    monkeypatch.setattr(npu_format_module, "supports_batched_grad_copy", lambda device: True)
+    monkeypatch.setattr(trainer_module, "TORCH_2_13", recent)
+    monkeypatch.setattr(trainer, "_resolve_ddp_gradient_as_bucket_view", lambda: bucket_view)
+    monkeypatch.setattr(trainer, "_align_ddp_broadcast_buffers", lambda *args: {})
+    monkeypatch.setattr(nn.parallel, "DistributedDataParallel", wrap)
+    if setting is None:
+        monkeypatch.delenv("USE_ASCEND_DDP_BATCHED_GRAD_COPY", raising=False)
+    else:
+        monkeypatch.setenv("USE_ASCEND_DDP_BATCHED_GRAD_COPY", setting)
+    trainer._wrap_ddp()
+    assert captured.get("batched_grad_copy") is expected
+    assert captured["gradient_as_bucket_view"] is bucket_view
+
+
+@pytest.mark.parametrize("internal, outcome, expected", [(False, "支持", True), (True, "支持", True), (True, "拒绝", False)])
+def test_ddp_batched_copy_probes_blocked_layout(monkeypatch, internal, outcome, expected):
+    import sys
+
+    plain, blocked = object(), object()
+    copies = []
+    backend = SimpleNamespace(
+        _C=SimpleNamespace(_npu_getOption=lambda key: b"enable" if internal else b"disable"),
+        npu_format_cast=lambda tensor, fmt: blocked,
+        get_npu_format=lambda tensor: 3,
+    )
+
+    def copy_grads(dst, src):
+        copies.append((dst[0], src[0]))
+        if outcome == "拒绝":
+            raise RuntimeError("Current operator _foreach_copy_ do not support internal format.")
+
+    monkeypatch.setitem(sys.modules, "torch_npu", backend)
+    monkeypatch.setattr(torch, "zeros", lambda *args, **kwargs: plain)
+    monkeypatch.setattr(torch, "_foreach_copy_", copy_grads)
+    assert npu_format_module.supports_batched_grad_copy("npu:0") is expected
+    assert copies == ([(plain, blocked), (blocked, plain)] if internal and expected else [(plain, blocked)] if internal else [])
 
 
 @pytest.mark.parametrize("setting", [None, True])

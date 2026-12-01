@@ -12,6 +12,50 @@ from typing import Any
 import torch
 
 
+class ProgressLossReadback:
+    """在反向开始前把本步的损失复制到锁页内存，供训练进度条读取。"""
+
+    def __init__(self, device: torch.device, accelerator: Any):
+        self.device = device
+        self.accelerator = accelerator
+        self.host = None
+        self.event = accelerator.Event()
+        self.sources = ()
+
+    def submit(self, losses: dict) -> None:
+        if self.sources:
+            self.event.synchronize()
+            self.sources = ()
+        values = tuple(losses.values())
+        if not values or not all(
+            isinstance(v, torch.Tensor)
+            and v.device == self.device
+            and v.ndim == 0
+            and v.dtype == values[0].dtype
+            and not v.is_inference()
+            for v in values
+        ):
+            return
+        with torch.no_grad():
+            packed = torch.stack(values)
+            if self.host is None or self.host.shape != packed.shape or self.host.dtype != packed.dtype:
+                self.host = torch.empty_like(packed, device="cpu", pin_memory=True)
+            self.host.copy_(packed, non_blocking=True)
+            self.event.record(self.accelerator.current_stream(self.device))
+        self.sources = tuple((v, v._version) for v in values)
+
+    def values(self, losses: dict):
+        if self.sources:
+            self.event.synchronize()
+            sources, self.sources = self.sources, ()
+            # 自定义训练器可能在反向或优化器钩子里修改指标，进度条应显示修改后的值。
+            if len(sources) == len(losses) and all(
+                old is value and version == old._version for (old, version), value in zip(sources, losses.values())
+            ):
+                return self.host.tolist()
+        return losses.values()
+
+
 class CallbackHost:
     """为不同训练循环提供一致的callback管理接口。"""
 
@@ -73,7 +117,7 @@ def initialize_distributed_runtime(
     if device_type == "cuda":
         os.environ["TORCH_NCCL_BLOCKING_WAIT"] = "1"
     elif device_type == "npu":
-        os.environ["TORCH_HCCL_BLOCKING_WAIT"] = "1"
+        # HCCL 默认建立流依赖，调用方可以显式启用主机阻塞等待。
         os.environ.setdefault("HCCL_CONNECT_TIMEOUT", "1800")
     elif device_type == "xpu" and not (hasattr(dist_module, "is_xccl_available") and dist_module.is_xccl_available()):
         raise RuntimeError("Multi-XPU training requires XCCL, which is not available in this PyTorch build.")
