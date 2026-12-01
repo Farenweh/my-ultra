@@ -43,6 +43,11 @@ def _npu_attention_device_name(device_index: int) -> str:
         return ""
 
 
+def is_ascend_910b(x: torch.Tensor) -> bool:
+    """只在处理设备张量时查询芯片，避免导入模型时初始化 NPU。"""
+    return x.device.type == "npu" and "910B" in _npu_attention_device_name(x.device.index or 0)
+
+
 def _attention_shape(x: torch.Tensor, input_layout: str) -> tuple[int, int, int, int]:
     """Return B, S, N and D for a four-dimensional attention tensor."""
     if input_layout == "BSND":
@@ -265,6 +270,31 @@ def sdpa_with_npu_fusion(
         query = _npu_format_cast_to_nd_if_needed(query)
         key = _npu_format_cast_to_nd_if_needed(key)
         value = _npu_format_cast_to_nd_if_needed(value)
+        if (
+            input_layout == "BSND"
+            and query.shape == key.shape == value.shape
+            and query.shape[0] >= 4
+            and 1536 <= query.shape[1] <= 2048
+            and query.shape[1] % 16 != 0
+            and query.shape[-1] == 64
+            and query.dtype in (torch.float16, torch.bfloat16)
+            and hasattr(_get_torch_npu(), "npu_fusion_attention")
+            and not torch.are_deterministic_algorithms_enabled()
+            and not torch.compiler.is_compiling()
+        ):
+            # TND 按每张图的序列结束位置隔开注意力，保留各自的前缀 token。
+            batch, sequence, heads, dim = query.shape
+            ends = list(range(sequence, (batch + 1) * sequence, sequence))
+            return _get_torch_npu().npu_fusion_attention(
+                query.reshape(-1, heads, dim),
+                key.reshape(-1, heads, dim),
+                value.reshape(-1, heads, dim),
+                num_heads,
+                "TND",
+                scale=scale,
+                actual_seq_qlen=ends,
+                actual_seq_kvlen=ends,
+            )[0].reshape_as(query)
         return _get_torch_npu().npu_fusion_attention_v3(
             query,
             key,
@@ -276,18 +306,26 @@ def sdpa_with_npu_fusion(
         )[0]
     if backend == "inference":
         # The inference API explicitly rejects strided tensors. Q/K/V from a packed projection are normally views.
+        batch, sequence, _, dim = _attention_shape(query, input_layout)
+        use_bnsd = (
+            input_layout == "BSND" and dim == 64 and query.shape == key.shape == value.shape
+            and batch >= 4 and sequence >= 4096 and batch * sequence >= 24576 and is_ascend_910b(query)
+        )
+        if use_bnsd:
+            query, key, value = (t.transpose(1, 2) for t in (query, key, value))
         query = _npu_format_cast_to_nd_if_needed(query.contiguous())
         key = _npu_format_cast_to_nd_if_needed(key.contiguous())
         value = _npu_format_cast_to_nd_if_needed(value.contiguous())
-        return _get_torch_npu().npu_fused_infer_attention_score_v2(
+        result = _get_torch_npu().npu_fused_infer_attention_score_v2(
             query,
             key,
             value,
             num_query_heads=num_heads,
             num_key_value_heads=num_heads,
             softmax_scale=scale,
-            input_layout=input_layout,
+            input_layout="BNSD" if use_bnsd else input_layout,
         )[0]
+        return result.transpose(1, 2).contiguous() if use_bnsd else result
 
     if input_layout == "BSND":
         query, key, value = (x.transpose(1, 2) for x in (query, key, value))

@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
+from ultralytics.utils.attention import is_ascend_910b
 from ultralytics.utils.checks import IS_ASCEND
 
 
@@ -114,15 +115,24 @@ class Attention(nn.Module):
         qkv = self.qkv(x).reshape(batch, sequence, 3, self.num_heads, self.head_dim)
         q, k, v = qkv.unbind(2)  # BSND
         if select_attention_backend(q, k, v, self.num_heads, self.family) == "fusion":
+            # 长序列一次重排完整 QKV，前反向共用 BNSD 分块。
+            use_bnsd = (
+                batch >= 4 and sequence >= 6144 and self.head_dim == 72
+                and q.dtype in (torch.float16, torch.bfloat16) and is_ascend_910b(q)
+            )
+            if use_bnsd:
+                q, k, v = qkv.permute(2, 0, 3, 1, 4).contiguous().unbind(0)
             x = _get_torch_npu().npu_fusion_attention_v3(
                 q,
                 k,
                 v,
                 self.num_heads,
-                "BSND",
+                "BNSD" if use_bnsd else "BSND",
                 scale=self.scale,
                 keep_prob=1.0,
             )[0]
+            if use_bnsd:
+                x = x.transpose(1, 2).contiguous()
         else:
             q, k, v = (value.transpose(1, 2) for value in (q, k, v))
             x = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=False, scale=self.scale)
