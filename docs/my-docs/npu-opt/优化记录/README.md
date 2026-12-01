@@ -6,6 +6,7 @@
 
 | 主题 | 时间 | 状态 | 报告 | 结构化结果 |
 | --- | --- | --- | --- | --- |
+| DINOv3 ViT-L 与 C-RADIOv4 SO400M 检测骨干 | 2026-12-01 | 关闭梯度检查点的纯推理、解冻训练和单机八卡检测验证 | [大分辨率骨干优化](./检测模型训练/报告/vit_backbones_910b2.md) | 报告内记录 |
 | BF16 SyncBatchNorm 与 DDP 测速故障 | 2026-11-28 | CANN BF16 前向补丁已撤回，历史双卡数值、短训和故障注入结果 | [定位与验证](./检测模型训练/报告/syncbn_bf16_910b2.md) | [JSON](./检测模型训练/结果/syncbn_bf16_910b2.json) |
 | 四模型的私有格式与每卡批量 | 2026-11-28 | FP16 同卡开关对照、COCO128 训练吞吐和 RT-DETR-L 算子采集 | [批量与私有格式](./检测模型训练/报告/four_detectors_internal_format_910b2.md) | [JSON](./检测模型训练/结果/four_detectors_internal_format_910b2.json) |
 | YOLO26-L、RT-DETR-L 及两种冻结 DINOv3-L 检测器 | 2026-11-27 | 单卡交错计时、每卡批量与存储格式对照、真实训练器和 HCCL 双卡短训 | [四模型训练报告](./检测模型训练/报告/four_detectors_910b2.md) | [JSON](./检测模型训练/结果/four_detectors_910b2.json) |
