@@ -1,0 +1,136 @@
+--- a/torch/csrc/distributed/c10d/reducer.cpp
++++ b/torch/csrc/distributed/c10d/reducer.cpp
+@@ -3,6 +3,11 @@
+ #include <torch/csrc/distributed/c10d/Utils.hpp>
+ #include <torch/csrc/distributed/c10d/default_comm_hooks.hpp>
+ 
++#include <ATen/ops/_foreach_copy.h>
++#include <ATen/ops/_foreach_mul.h>
++#include <ATen/core/dispatch/Dispatcher.h>
++#include <algorithm>
++#include <cstdint>
+ #include <functional>
+ #include <unordered_set>
+ 
+@@ -10,6 +15,7 @@
+ #include <c10/util/Exception.h>
+ #include <c10/util/Logging.h>
+ #include <c10/util/hash.h>
++#include <c10/util/flat_hash_map.h>
+ #include <c10/util/irange.h>
+ #include <torch/csrc/autograd/engine.h>
+ #include <torch/csrc/autograd/function_hook.h>
+@@ -685,7 +691,8 @@
+     auto& variable = get_param_from_index(index);
+     runGradCallbackForVariable(variable, [&](auto& grad) {
+       if (grad.defined()) {
+-        local_used_map_[static_cast<int64_t>(index)] = 1;
++        // 此处持有归约器互斥锁，使用标记始终是一维连续 CPU int32 张量。
++        local_used_map_.mutable_data_ptr<int>()[index] = 1;
+       }
+       // The gradient is never modified.
+       return false;
+@@ -1473,7 +1480,9 @@
+ // want to start performing reductions on `torch.autograd.backward()`.
+ void Reducer::search_unused_parameters(
+     const std::vector<torch::autograd::Variable>& outputs) {
+-  std::unordered_set<torch::autograd::Node*> seen;
++  // 只记录访问过的节点。限制预留容量，以适应仅激活少量分支的大模型。
++  ska::flat_hash_set<torch::autograd::Node*> seen;
++  seen.reserve(2 * std::min<size_t>(gradAccToVariableMap_.size(), 1024));
+   std::vector<torch::autograd::Node*> queue;
+ 
+   RECORD_FUNCTION(
+@@ -1634,6 +1643,60 @@
+ 
+ // A bucket with one or more dense tensors needs to be unflattened.
+ void Reducer::finalize_bucket_dense(Bucket& bucket) {
++  // 只批量写回本地已定义、存储独立的梯度。其他情况继续使用逐参数的归约语义。
++  const auto try_batch_copy = [&]() {
++    if (!batched_grad_copy_ || gradient_as_bucket_view_ || optim_in_backward_ ||
++        comm_hook_ || at::GradMode::is_enabled() || bucket.variables.size() < 2 ||
++        bucket.gradients.device().type() != c10::DeviceType::PrivateUse1) {
++      return false;
++    }
++#ifndef _WIN32
++    if (rpc_context_.context_ptr.load()) {
++      return false;
++    }
++#endif
++    std::vector<at::Tensor> grads;
++    // 包含物理存储的整个区间，以覆盖带填充的设备格式及指向同一缓冲的不同 StorageImpl。
++    std::vector<std::pair<uintptr_t, uintptr_t>> regions;
++    grads.reserve(bucket.variables.size());
++    regions.reserve(bucket.variables.size() + 1);
++    const auto add_storage = [&](const at::Tensor& tensor) {
++      const auto& storage = tensor.storage();
++      const auto start = reinterpret_cast<uintptr_t>(storage.data());
++      if (storage.nbytes() > 0) {
++        regions.emplace_back(start, start + storage.nbytes());
++      }
++    };
++    add_storage(bucket.gradients);
++    const int* used = (static_graph_ || find_unused_parameters_)
++        ? local_used_map_.const_data_ptr<int>()
++        : nullptr;
++    for (const auto i : c10::irange(bucket.variables.size())) {
++      const auto& grad = bucket.variables[i].grad();
++      const auto& view = bucket.bucket_views_out[i];
++      if ((used && !used[bucket.variable_indices[i]]) || !grad.defined() ||
++          grad.requires_grad() || grad.layout() != at::kStrided || !grad.has_storage() ||
++          grad.device() != view.device() || grad.scalar_type() != view.scalar_type() ||
++          grad.sizes() != view.sizes() || !grad.is_contiguous() ||
++          !view.is_contiguous() || grad.is_conj() || grad.is_neg() ||
++          !view.is_alias_of(bucket.gradients)) {
++        return false;
++      }
++      add_storage(grad);
++      grads.push_back(grad);
++    }
++    std::sort(regions.begin(), regions.end());
++    for (const auto i : c10::irange(size_t{1}, regions.size())) {
++      if (regions[i - 1].second > regions[i].first) {
++        return false;
++      }
++    }
++    at::_foreach_copy_(grads, bucket.bucket_views_out);
++    return true;
++  };
++  if (try_batch_copy()) {
++    return;
++  }
+   for (const auto intra_bucket_index : c10::irange(bucket.variables.size())) {
+     auto& variable = bucket.variables[intra_bucket_index];
+ 
+@@ -1845,6 +1908,31 @@
+   if (bucket.expect_sparse_gradient) {
+     return;
+   }
++
++  // 只有本轮所有梯度均需入桶时才融合平均。二的幂分母可在 FP32 中精确表示其倒数。
++  if (!comm_hook_ && !gradient_as_bucket_view_ &&
++      bucket.gradients.scalar_type() == at::kFloat && bucket.variables.size() > 1 &&
++      bucket.gradients.device().type() == c10::DeviceType::PrivateUse1 &&
++      div_factor_ > 0 && (div_factor_ & (div_factor_ - 1)) == 0 &&
++      bucket.deferred_copy_indices.size() == bucket.variables.size()) {
++    static const auto op = c10::Dispatcher::singleton().findSchemaOrThrow("aten::_foreach_mul", "Scalar_out");
++    if (op.hasKernelForDispatchKey(c10::DispatchKey::PrivateUse1)) {
++      std::vector<at::Tensor> grads;
++      grads.reserve(bucket.variables.size());
++      for (const auto& variable : bucket.variables) {
++        const auto& g = variable.grad();
++        if (!g.defined() || g.requires_grad() || g.is_alias_of(bucket.gradients)) {
++          break;
++        }
++        grads.push_back(g);
++      }
++      if (grads.size() == bucket.variables.size()) {
++        at::_foreach_mul_out(bucket.bucket_views_in, grads, 1.0 / div_factor_);
++        bucket.deferred_copy_indices.clear();
++        return;
++      }
++    }
++  }
+   if (!bucket.deferred_copy_indices.empty()) {
+     std::vector<at::Tensor> dsts;
+     std::vector<at::Tensor> srcs;

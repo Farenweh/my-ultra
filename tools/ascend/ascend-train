@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# 从安装目录的配套资源启动训练，使子进程在导入 PyTorch 前加载归约库。
+set -euo pipefail
+
+prefix=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+runtime="$prefix/share/ascend-detection"
+torch_lib="$prefix/lib/python3.12/site-packages/torch/lib"
+
+if (( $# == 0 )); then
+    echo '用法：ascend-train [Python 参数和训练入口]' >&2
+    exit 2
+fi
+
+read -r expected_build < "$runtime/libtorch_cpu.build-id"
+notes=$(LC_ALL=C readelf -n "$torch_lib/libtorch_cpu.so")
+if [[ "$notes" != *"Build ID: $expected_build"* ]]; then
+    echo 'Ascend 归约库与当前 PyTorch 构建不匹配，请重新安装配套训练包。' >&2
+    exit 1
+fi
+for lib in libddp_dynamic.so libddp_general.so; do
+    if [[ ! -r "$runtime/$lib" ]]; then
+        echo "缺少 Ascend 训练库 $runtime/$lib" >&2
+        exit 1
+    fi
+done
+
+export TUNE_BANK_PATH="${TUNE_BANK_PATH:-$runtime/tune_bank}"
+export LD_LIBRARY_PATH="$torch_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_PRELOAD="$runtime/libddp_dynamic.so:$runtime/libddp_general.so${LD_PRELOAD:+:$LD_PRELOAD}"
+exec "$prefix/bin/python" "$@"
