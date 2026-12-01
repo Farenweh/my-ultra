@@ -87,3 +87,23 @@ def test_npu_sparse_assignment_matches_dense_metrics():
             metric, overlap = assigner.get_box_metrics(scores, predictions, labels, boxes, mask, **kwargs)
             torch.testing.assert_close(metric, expected, rtol=0, atol=0)
             torch.testing.assert_close(overlap, dense_iou, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not hasattr(torch, "npu") or not torch.npu.is_available(), reason="需要昇腾设备")
+@pytest.mark.parametrize(("num_boxes", "topk2"), [(1, 3), (7, 1), (47, 3)])
+def test_npu_assignment_conflicts_match_cpu(num_boxes, topk2):
+    """比较无目标、并列最高和多目标争夺同一锚点时的分配及返回类型。"""
+    from ultralytics.utils.tal import TaskAlignedAssigner
+
+    generator = torch.Generator().manual_seed(728)
+    mask = torch.randint(0, 2, (2, 17, num_boxes), dtype=torch.int8, generator=generator).transpose(1, 2)
+    mask[:, :, 0] = 0
+    mask[:, :, 1] = 1
+    overlaps = torch.rand(mask.shape, generator=generator)
+    overlaps[:, :, 1] = 1
+    metrics = torch.rand(mask.shape, generator=generator)
+    assigner = TaskAlignedAssigner(topk=3, topk2=topk2)
+    indices, foreground, assigned = assigner.select_highest_overlaps(mask, overlaps, num_boxes, metrics)
+    actual = assigner.select_highest_overlaps(mask.npu(), overlaps.npu(), num_boxes, metrics.npu())
+    for got, expected in zip(actual, (indices, foreground.long(), assigned)):
+        torch.testing.assert_close(got.cpu(), expected, rtol=0, atol=0)
