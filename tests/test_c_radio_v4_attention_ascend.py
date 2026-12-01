@@ -13,6 +13,50 @@ import torch
 NPU_AVAILABLE = importlib.util.find_spec("torch_npu") is not None and hasattr(torch, "npu") and torch.npu.is_available()
 
 
+@pytest.mark.skipif(not NPU_AVAILABLE, reason="需要可用的昇腾 NPU")
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+def test_padded_mlp_preserves_features_gradients_and_hooks(dtype):
+    from ultralytics.nn.modules.third_party.c_radio_v3.model import Mlp
+    from ultralytics.utils.attention import is_ascend_910b
+
+    module = Mlp(128, 480).npu()
+    x = torch.randn(4, 1537, 128, device="npu", requires_grad=True)
+    if not is_ascend_910b(x):
+        pytest.skip("此分块仅对 910B 启用")
+    seen = []
+    with torch.autocast("npu", dtype=dtype):
+        assert module._alignment_padding(x) == 32
+        optimized = module(x)
+        with module.fc1.register_forward_hook(lambda mod, args, out: seen.append(out.shape[-1])):
+            assert module._alignment_padding(x) == 0
+            reference = module(x)
+    assert seen == [480]
+    upstream = torch.randn_like(reference) * 0.01
+    params = (x, *module.parameters())
+    actual = torch.autograd.grad(optimized, params, upstream)
+    expected = torch.autograd.grad(reference, params, upstream)
+    for a, b in zip((optimized, *actual), (reference, *expected)):
+        assert (a.float() - b.float()).norm() <= 0.012 * b.float().norm()
+
+
+@pytest.mark.skipif(not NPU_AVAILABLE, reason="需要可用的昇腾 NPU")
+@pytest.mark.parametrize("dtype", (torch.float16, torch.bfloat16))
+def test_so400m_mlp_preserves_projection_at_tiling_boundary(dtype):
+    from ultralytics.nn.modules.third_party.c_radio_v3.model import Mlp
+    from ultralytics.utils.attention import is_ascend_910b
+
+    module = Mlp(1152, 4304).npu().eval()
+    x = torch.randn(8, 1610, 1152, device="npu", dtype=dtype)
+    if not is_ascend_910b(x):
+        pytest.skip("此分块仅对 910B 启用")
+    with torch.inference_mode(), torch.autocast("npu", dtype=dtype):
+        assert module._alignment_padding(x) == 176
+        assert module._alignment_padding(x.new_empty((8, 1800, 1152))) == 0
+        optimized = module(x)
+        reference = module.fc2(module.act(module.fc1(x)))
+        torch.testing.assert_close(optimized, reference, rtol=0, atol=0)
+
+
 def test_c_radio_v4_attention_cpu_uses_sdpa(monkeypatch):
     from ultralytics.nn.modules.third_party.c_radio_v3 import attention
 

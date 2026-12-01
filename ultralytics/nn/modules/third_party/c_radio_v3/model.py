@@ -3,8 +3,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 from torch.utils.checkpoint import checkpoint
+
+from ultralytics.utils.attention import is_ascend_910b
 
 from .attention import Attention
 from .config import CRADIOv3Config
@@ -30,7 +33,53 @@ class Mlp(nn.Module):
         self.act = nn.GELU()
         self.fc2 = nn.Linear(hidden_dim, dim, **factory)
 
+    @torch.jit.unused
+    def _alignment_padding(self, x: Tensor) -> int:
+        if not (
+            x.ndim == 3
+            and x.shape[0] >= 4
+            and x.shape[1] >= 1536
+            and is_ascend_910b(x)
+            and type(self.fc1) is nn.Linear
+            and type(self.fc2) is nn.Linear
+            and type(self.act) is nn.GELU
+            and self.fc1.weight.dtype == self.fc2.weight.dtype == torch.float32
+            and torch.is_autocast_enabled("npu")
+            and torch.get_autocast_dtype("npu") in (torch.float16, torch.bfloat16)
+        ):
+            return 0
+        padding = -self.fc1.out_features % 256
+        if padding > 64 or padding == 0:
+            return 0
+        if (self.fc1.in_features, self.fc1.out_features) == (1152, 4304):
+            rows = x.shape[0] * x.shape[1]
+            # 910B 的 4352 列分块在这段行数上可能改变第一层投影的累加顺序。
+            # 前一段用实测可保留原结果的 4480 列，后一段沿用原投影。
+            if 12800 < rows <= 13312:
+                padding = 4480 - self.fc1.out_features
+            elif 13312 < rows <= 16384:
+                return 0
+        hooks = nn.modules.module
+        if (
+            hooks._global_forward_hooks or hooks._global_forward_pre_hooks
+            or hooks._global_backward_hooks or hooks._global_backward_pre_hooks
+        ):
+            return 0
+        for module in (self.fc1, self.act, self.fc2):
+            if module._forward_hooks or module._forward_pre_hooks or module._backward_hooks or module._backward_pre_hooks:
+                return 0
+        return padding
+
     def forward(self, x: Tensor) -> Tensor:
+        # 仅在两次投影之间补零；持久权重、有效通道及其梯度仍使用 checkpoint 原有形状。
+        padding = 0 if torch.jit.is_scripting() else self._alignment_padding(x)
+        if padding:
+            dtype = torch.get_autocast_dtype("npu")
+            weight1 = F.pad(self.fc1.weight.to(dtype), (0, 0, 0, padding))
+            bias1 = F.pad(self.fc1.bias.to(dtype), (0, padding)) if self.fc1.bias is not None else None
+            weight2 = F.pad(self.fc2.weight.to(dtype), (0, padding))
+            hidden = self.act(F.linear(x, weight1, bias1))
+            return F.linear(hidden, weight2, self.fc2.bias)
         return self.fc2(self.act(self.fc1(x)))
 
 
