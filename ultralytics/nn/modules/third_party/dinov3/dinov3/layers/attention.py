@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from ultralytics.utils.attention import sdpa_with_npu_fusion
+from ultralytics.utils.attention import is_ascend_910b, sdpa_with_npu_fusion
 from ultralytics.utils.checks import IS_ASCEND
 
 from ..utils import cat_keep_shapes, uncat_with_shapes
@@ -213,6 +213,26 @@ class LinearKMaskedBias(nn.Linear):
         return F.linear(input, self.weight, masked_bias)
 
 
+class _FixedRope(torch.autograd.Function):
+    """固定旋转系数时，输入梯度只依赖旋转矩阵的转置，无需保存整幅 Q/K。"""
+
+    @staticmethod
+    def forward(ctx, q, k, sin, cos):
+        ctx.save_for_backward(sin, cos)
+        return SelfAttention._apply_rope_trainable_bsnd(q, k, sin, cos)
+
+    @staticmethod
+    def backward(ctx, dq, dk):
+        sin, cos = ctx.saved_tensors
+        left, right = sin.chunk(2, dim=-1)
+        transpose_sin = -torch.cat((right, left), dim=-1)
+        if torch.is_grad_enabled():
+            dq, dk = SelfAttention._apply_rope_manual_bsnd(dq, dk, transpose_sin, cos)
+        else:
+            dq, dk = SelfAttention._apply_rope_trainable_bsnd(dq, dk, transpose_sin, cos)
+        return dq, dk, None, None
+
+
 class SelfAttention(nn.Module):
     def __init__(
         self,
@@ -322,6 +342,12 @@ class SelfAttention(nn.Module):
         if backend == "inference":
             return self._apply_rope_inference_bsnd(q, k, sin, cos)
         if backend == "trainable":
+            if (
+                DINOV3_ROPE_BACKEND == "auto" and q.shape[0] >= 4 and q.shape[1] >= 1536
+                and torch.is_grad_enabled() and (q.requires_grad or k.requires_grad)
+                and not (sin.requires_grad or cos.requires_grad) and is_ascend_910b(q)
+            ):
+                return _FixedRope.apply(q, k, sin, cos)
             return self._apply_rope_trainable_bsnd(q, k, sin, cos)
         return self._apply_rope_manual_bsnd(q, k, sin, cos)
 

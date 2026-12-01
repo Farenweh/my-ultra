@@ -52,6 +52,22 @@ def _manual_apply(module, q: torch.Tensor, k: torch.Tensor, sin: torch.Tensor, c
     return q_out, k_out
 
 
+def test_fixed_rope_transpose_and_second_derivative(monkeypatch):
+    module = _load_attention_module(monkeypatch, is_ascend=False, use_ascend_rope=True)
+    manual = module.SelfAttention._apply_rope_manual_bsnd
+    monkeypatch.setattr(module.SelfAttention, "_apply_rope_trainable_bsnd", staticmethod(manual))
+    q, k = torch.randn(2, 2, 5, 3, 8, dtype=torch.float64, requires_grad=True).unbind(0)
+    # 两半系数互异，以验证反向确实取了旋转矩阵的转置。
+    sin, cos = torch.randn(2, 1, 5, 1, 8, dtype=q.dtype).unbind(0)
+    inputs = (q, k)
+    def derivatives(fn):
+        y, z = fn(q, k, sin, cos)
+        first = torch.autograd.grad(y.square().sum() + z.square().sum(), inputs, create_graph=True)
+        second = torch.autograd.grad(sum(v.sum() for v in first), inputs)
+        return (y, z, *first, *second)
+    torch.testing.assert_close(derivatives(module._FixedRope.apply), derivatives(manual))
+
+
 def test_dinov3_rope_non_ascend_uses_manual(monkeypatch):
     module = _load_attention_module(monkeypatch, is_ascend=False, use_ascend_rope=True)
     assert module.USE_ASCEND_ROPE is False
