@@ -115,6 +115,42 @@ def test_attention_inference_stub_makes_packed_views_contiguous(monkeypatch):
     assert len(calls) == 1
 
 
+def test_tnd_keeps_each_image_separate(monkeypatch):
+    calls = []
+
+    def packed(q, k, v, heads, layout, *, scale, actual_seq_qlen, actual_seq_kvlen):
+        calls.append((layout, actual_seq_qlen, actual_seq_kvlen, q.shape))
+        return (v,)
+
+    monkeypatch.setattr(attention_utils, "select_npu_attention_backend", lambda *args, **kwargs: "training")
+    monkeypatch.setattr(attention_utils, "_npu_format_cast_to_nd_if_needed", lambda x: x)
+    monkeypatch.setattr(attention_utils, "_get_torch_npu", lambda: types.SimpleNamespace(npu_fusion_attention=packed))
+    monkeypatch.setattr(torch, "are_deterministic_algorithms_enabled", lambda: False)
+    projection = torch.randn(4, 1605, 3, 1, 64, dtype=torch.bfloat16, requires_grad=True)
+    q, k, v = projection.unbind(2)
+    y = attention_utils.sdpa_with_npu_fusion(q, k, v, num_heads=1, input_layout="BSND", scale=0.125)
+    ends = [1605, 3210, 4815, 6420]
+    assert calls == [("TND", ends, ends, (6420, 1, 64))]
+    torch.testing.assert_close(y, v)
+    y[1].sum().backward()
+    expected = torch.zeros_like(projection)
+    expected[1, :, 2] = 1
+    torch.testing.assert_close(projection.grad, expected)
+
+    def aligned(q, k, v, heads, layout, **kwargs):
+        assert layout == "BSND"
+        return (v,)
+
+    monkeypatch.setattr(
+        attention_utils, "_get_torch_npu",
+        lambda: types.SimpleNamespace(npu_fusion_attention=packed, npu_fusion_attention_v3=aligned),
+    )
+    q, k, v = projection[:, :1600].unbind(2)
+    y = attention_utils.sdpa_with_npu_fusion(q, k, v, num_heads=1, input_layout="BSND")
+    torch.testing.assert_close(y, v)
+    assert len(calls) == 1
+
+
 def test_attention_cpu_and_unsupported_options_fall_back_to_sdpa():
     q = torch.randn(2, 4, 7, 16)
     k = torch.randn(2, 4, 7, 16)
