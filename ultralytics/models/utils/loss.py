@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn.functional as F
@@ -14,6 +14,9 @@ from ultralytics.utils.metrics import bbox_iou
 from ultralytics.utils.npu import scatter_nd_update_
 
 from .ops import HungarianMatcher
+
+if TYPE_CHECKING:
+    from .npu_matching import PendingAssignment
 
 
 class DETRLoss(nn.Module):
@@ -243,6 +246,20 @@ class DETRLoss(nn.Module):
         )
         return [m for m in layer_match_indices if m is not None]
 
+    def _can_match_layers(self, boxes):
+        return IS_ASCEND and boxes.device.type == "npu" and USE_BATCHED_HUNGARIAN is not False and not self.use_uni_match
+
+    def _can_use_packed_cost(self):
+        # 自定义 matcher 和模块钩子继续经过 nn.Module.__call__。
+        return (
+            type(self.matcher) is HungarianMatcher
+            and "forward" not in vars(self.matcher)
+            and not self.matcher._forward_hooks
+            and not self.matcher._forward_pre_hooks
+            and not nn.modules.module._global_forward_hooks
+            and not nn.modules.module._global_forward_pre_hooks
+        )
+
     def _collect_match_indices_batched(
         self,
         pred_bboxes: torch.Tensor,
@@ -250,9 +267,16 @@ class DETRLoss(nn.Module):
         gt_bboxes: torch.Tensor,
         gt_cls: torch.Tensor,
         gt_groups: list[int],
-    ) -> list[list[tuple[torch.Tensor, torch.Tensor]]]:
+        *,
+        packed: bool = False,
+        defer: bool = False,
+    ) -> PendingAssignment | torch.Tensor | list[list[tuple[torch.Tensor, torch.Tensor]]]:
         """一次计算所有预测层的 Hungarian cost，保留逐层独立匹配语义。"""
         num_layers, bs = pred_bboxes.shape[:2]
+        if pred_bboxes.device.type == "npu" and self._can_use_packed_cost():
+            pending = self.matcher._launch_match(pred_bboxes, pred_scores, gt_bboxes, gt_cls, gt_groups)
+            if pending is not None:
+                return pending if defer else pending.solve(packed)
         if num_layers <= 1:
             return [self.matcher(pred_bboxes[-1], pred_scores[-1], gt_bboxes, gt_cls, gt_groups)]
 
@@ -278,6 +302,10 @@ class DETRLoss(nn.Module):
         """Pack per-layer match indices into [L, M] tensors for batched gather."""
         if not layer_match_indices:
             return None
+
+        if all(indices is layer_match_indices[0] for indices in layer_match_indices[1:]):
+            (batch_idx, src_idx), gt_idx = self._get_index(layer_match_indices[0])
+            return tuple(index.expand(len(layer_match_indices), -1) for index in (batch_idx, src_idx, gt_idx))
 
         batch_idx_layers: list[torch.Tensor] = []
         src_idx_layers: list[torch.Tensor] = []
@@ -377,13 +405,45 @@ class DETRLoss(nn.Module):
             )
         return total_loss
 
+    def _loss_with_pending_assignment(self, boxes, scores, batch, postfix, pending, denoising=None):
+        """匹配回传时先下发与索引无关的损失，支持单层、多层和可选去噪。"""
+        queued = pending.queue_indices(boxes.device)
+        guarded = None
+        try:
+            if queued is not None:
+                from .npu_matching import checked_predictions
+
+                inputs = (boxes, scores) if denoising is None else (boxes, scores, *denoising[:2])
+                guarded = checked_predictions(queued, *inputs)
+                if guarded is not None:
+                    boxes, scores = guarded[:2]
+                    if denoising is not None:
+                        denoising = (*guarded[2:], denoising[2])
+            dn_loss = self._denoising_loss(batch, *denoising) if denoising is not None else {}
+            base = self._negative_base(scores) if self.fl and self.vfl and pending.costs.numel() else None
+            indices = queued.wait_on(boxes.device) if queued is not None else pending.solve(packed=True)
+            result = self._forward_group_batched(boxes, scores, batch, postfix, indices, negative_base=base)
+            result.update(dn_loss)
+            return result
+        finally:
+            if queued is not None and guarded is None:
+                queued.check()
+
+    def _negative_base(self, scores):
+        """先计算与 Hungarian 索引无关的全负类项，再由匹配位置修正。"""
+        predictions = scores.float()
+        probability = predictions.sigmoid()
+        negative = F.softplus(predictions) * (self.vfl.alpha * probability.pow(self.vfl.gamma))
+        return predictions, negative.sum((1, 2, 3))
+
     def _forward_group_batched(
         self,
         pred_bboxes: torch.Tensor,
         pred_scores: torch.Tensor,
         batch: dict[str, Any],
         postfix: str,
-        layer_match_indices: list[list[tuple[torch.Tensor, torch.Tensor]]],
+        layer_match_indices: torch.Tensor | list[list[tuple[torch.Tensor, torch.Tensor]]],
+        negative_base: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> dict[str, torch.Tensor]:
         """Batched tensor loss path with serial Hungarian indices."""
         ascend_npu = IS_ASCEND and pred_bboxes.device.type == "npu"
@@ -397,7 +457,23 @@ class DETRLoss(nn.Module):
                 pred_bboxes, pred_scores, batch, postfix=postfix, layer_match_indices=layer_match_indices
             )
 
-        packed_indices = self._pack_layer_indices(layer_match_indices)
+        if isinstance(layer_match_indices, torch.Tensor):
+            packed_indices = layer_match_indices.to(pred_bboxes.device, non_blocking=True).unbind(1)
+        elif (
+            ascend_npu
+            and layer_match_indices
+            and layer_match_indices[0]
+            and layer_match_indices[0][0][0].device.type == "cpu"
+            and all(indices is layer_match_indices[0] for indices in layer_match_indices[1:])
+        ):
+            # 去噪目标在各层相同，一次传输三列索引并在设备上广播。
+            (image, query), target = self._get_index(layer_match_indices[0])
+            shared = torch.empty((3, image.numel()), dtype=torch.long, device="cpu", pin_memory=True)
+            torch.stack((image, query, target), out=shared)
+            shared = shared.to(pred_bboxes.device, non_blocking=True)
+            packed_indices = shared[:, None].expand(-1, len(layer_match_indices), -1).unbind(0)
+        else:
+            packed_indices = self._pack_layer_indices(layer_match_indices)
         if packed_indices is None:
             if ascend_npu:
                 raise RuntimeError(
@@ -413,15 +489,14 @@ class DETRLoss(nn.Module):
         match_count = int(batch_idx.shape[1])
 
         if batch_idx.device != pred_bboxes.device:
-            batch_idx = batch_idx.to(pred_bboxes.device)
-            src_idx = src_idx.to(pred_bboxes.device)
-        gt_idx_box = gt_idx.to(gt_bboxes.device)
-        gt_idx_cls = gt_idx.to(gt_cls.device)
+            batch_idx = batch_idx.to(pred_bboxes.device, non_blocking=True)
+            src_idx = src_idx.to(pred_bboxes.device, non_blocking=True)
+        gt_idx_box = gt_idx.to(gt_bboxes.device, non_blocking=True)
+        gt_idx_cls = gt_idx_box if gt_cls.device == gt_bboxes.device else gt_idx.to(gt_cls.device)
 
         layer_idx = (
             torch.arange(num_layers, device=pred_bboxes.device, dtype=torch.long).unsqueeze(1).expand(-1, match_count)
         )
-        scatter_indices = torch.stack((layer_idx, batch_idx, src_idx), dim=-1).reshape(-1, 3)
 
         if match_count > 0:
             pred_match = pred_bboxes[layer_idx, batch_idx, src_idx]
@@ -433,14 +508,7 @@ class DETRLoss(nn.Module):
             iou_match = pred_scores.new_zeros((num_layers, 0))
 
         if self.fl and match_count > 0 and self.vfl:
-            pred_float = pred_scores.float()
-            pred_prob = pred_float.sigmoid()
-
-            # VFL normalizes by the number of matched targets, so use the all-negative loss as a base term and
-            # correct only the matched positive class locations. This avoids building dense one-hot targets.
-            neg_loss = F.softplus(pred_float) * (self.vfl.alpha * pred_prob.pow(self.vfl.gamma))
-            loss_cls_layer = neg_loss.sum((1, 2, 3))
-
+            pred_float, loss_cls_layer = self._negative_base(pred_scores) if negative_base is None else negative_base
             target_cls = gt_cls[gt_idx_cls]
             if target_cls.device != pred_scores.device:
                 target_cls = target_cls.to(pred_scores.device)
@@ -450,21 +518,26 @@ class DETRLoss(nn.Module):
             pos_loss = (F.softplus(pred_pos) - pred_pos * pos_score) * pos_score
             loss_cls_layer = (loss_cls_layer + (pos_loss - neg_pos_loss).sum(1)) / match_count
         else:
-            targets = torch.full((num_layers, bs, nq), self.nc, dtype=gt_cls.dtype, device=pred_scores.device)
-            if match_count > 0:
+            if match_count:
+                scatter_indices = torch.stack((layer_idx, batch_idx, src_idx), dim=-1).reshape(-1, 3)
+                targets = torch.full((num_layers, bs, nq), self.nc, dtype=gt_cls.dtype, device=pred_scores.device)
                 scatter_nd_update_(targets, scatter_indices, gt_cls[gt_idx_cls].reshape(-1))
-
-            gt_score_map = pred_scores.new_zeros((num_layers, bs, nq))
-            if match_count > 0:
-                scatter_nd_update_(gt_score_map, scatter_indices, iou_match.to(gt_score_map.dtype).reshape(-1))
-
-            one_hot = torch.zeros((num_layers, bs, nq, self.nc + 1), dtype=torch.int64, device=pred_scores.device)
-            one_hot.scatter_(3, targets.unsqueeze(-1), 1)
-            one_hot = one_hot[..., :-1]
-            gt_scores = gt_score_map.unsqueeze(-1) * one_hot
+                one_hot = torch.zeros((num_layers, bs, nq, self.nc + 1), dtype=torch.int64, device=pred_scores.device)
+                one_hot.scatter_(3, targets.unsqueeze(-1), 1)
+                one_hot = one_hot[..., :-1]
+                if self.fl:
+                    class_targets = one_hot.float()
+                else:
+                    target_scores = pred_scores.new_zeros((num_layers, bs, nq))
+                    scatter_nd_update_(target_scores, scatter_indices, iou_match.to(target_scores.dtype).reshape(-1))
+                    class_targets = target_scores.unsqueeze(-1) * one_hot
+            else:
+                # 空匹配中每类均为负类，按原损失的数据类型广播一个零。
+                dtype = torch.float32 if self.fl else pred_scores.dtype
+                class_targets = pred_scores.new_zeros((), dtype=dtype).expand(num_layers, bs, nq, self.nc)
 
             if self.fl:
-                label_float = one_hot.float()
+                label_float = class_targets
                 pred_prob = pred_scores.sigmoid()
                 p_t = label_float * pred_prob + (1 - label_float) * (1 - pred_prob)
                 modulating_factor = (1.0 - p_t) ** self.fl.gamma
@@ -478,7 +551,7 @@ class DETRLoss(nn.Module):
                 loss_cls_layer /= max(match_count, 1) / nq
             else:
                 loss_cls_layer = (
-                    F.binary_cross_entropy_with_logits(pred_scores, gt_scores, reduction="none").mean(2).sum((1, 2))
+                    F.binary_cross_entropy_with_logits(pred_scores, class_targets, reduction="none").mean(2).sum((1, 2))
                 )
         loss_cls_layer = loss_cls_layer * self.loss_gain["class"]
 
@@ -623,16 +696,14 @@ class DETRLoss(nn.Module):
                 group_bboxes, group_scores, batch, postfix=postfix, match_indices=match_indices
             )
 
-        if (
-            IS_ASCEND
-            and USE_BATCHED_HUNGARIAN is not False
-            and pred_bboxes.device.type == "npu"
-            and match_indices is None
-            and not self.use_uni_match
-        ):
+        if match_indices is None and self._can_match_layers(pred_bboxes):
+            from .npu_matching import PendingAssignment
+
             layer_match_indices = self._collect_match_indices_batched(
-                group_bboxes, group_scores, gt_bboxes, gt_cls, gt_groups
+                group_bboxes, group_scores, gt_bboxes, gt_cls, gt_groups, packed=True, defer=True
             )
+            if isinstance(layer_match_indices, PendingAssignment):
+                return self._loss_with_pending_assignment(group_bboxes, group_scores, batch, postfix, layer_match_indices)
         else:
             layer_match_indices = self._collect_match_indices_serial(
                 group_bboxes, group_scores, gt_bboxes, gt_cls, gt_groups, match_indices=match_indices
@@ -668,29 +739,42 @@ class RTDETRDetectionLoss(DETRLoss):
             (dict[str, torch.Tensor]): Dictionary containing total loss and denoising loss if applicable.
         """
         pred_bboxes, pred_scores = preds
-        total_loss = super().forward(pred_bboxes, pred_scores, batch)
+        if dn_meta is None:
+            total_loss = super().forward(pred_bboxes, pred_scores, batch)
+            # 同一批零标量共用一次设备初始化，各损失占用独立的元素。
+            zeros = torch.zeros(len(total_loss), device=self.device).unbind()
+            total_loss.update({f"{key}_dn": zero for key, zero in zip(total_loss, zeros)})
+            return total_loss
 
-        # Check for denoising metadata to compute denoising training loss
-        if dn_meta is not None:
-            dn_pos_idx, dn_num_group = dn_meta["dn_pos_idx"], dn_meta["dn_num_group"]
-            assert len(batch["gt_groups"]) == len(dn_pos_idx)
+        group_bboxes = pred_bboxes if self.aux_loss else pred_bboxes[-1:]
+        group_scores = pred_scores if self.aux_loss else pred_scores[-1:]
+        self.device = pred_bboxes.device
+        if self._can_match_layers(group_bboxes) and not getattr(self, "_use_legacy_loss", False):
+            from .npu_matching import PendingAssignment
 
-            # Get the match indices for denoising
-            match_indices = self.get_dn_match_indices(dn_pos_idx, dn_num_group, dn_meta["dn_gt_idx"])
-
-            if getattr(self, "_use_legacy_loss", False):
-                dn_loss = self._forward_group_legacy(
-                    dn_bboxes, dn_scores, batch, postfix="_dn", match_indices=match_indices
+            indices = self._collect_match_indices_batched(
+                group_bboxes, group_scores, batch["bboxes"], batch["cls"], batch["gt_groups"], packed=True, defer=True
+            )
+            if isinstance(indices, PendingAssignment):
+                return self._loss_with_pending_assignment(
+                    group_bboxes, group_scores, batch, "", indices, (dn_bboxes, dn_scores, dn_meta)
                 )
-            else:
-                layer_match_indices = [match_indices for _ in range(int(dn_bboxes.shape[0]))]
-                dn_loss = self._forward_group_batched(dn_bboxes, dn_scores, batch, "_dn", layer_match_indices)
-            total_loss.update(dn_loss)
+            total_loss = self._forward_group_batched(group_bboxes, group_scores, batch, "", indices)
         else:
-            # If no denoising metadata is provided, set denoising loss to zero
-            total_loss.update({f"{k}_dn": torch.tensor(0.0, device=self.device) for k in total_loss})
-
+            total_loss = super().forward(pred_bboxes, pred_scores, batch)
+        total_loss.update(self._denoising_loss(batch, dn_bboxes, dn_scores, dn_meta))
         return total_loss
+
+    def _denoising_loss(self, batch, boxes, scores, meta):
+        if "dn_match_indices" in meta:
+            shared = meta["dn_match_indices"].unsqueeze(0).expand(len(boxes), -1, -1)
+            return self._forward_group_batched(boxes, scores, batch, "_dn", shared)
+        positions = meta["dn_pos_idx"]
+        assert len(batch["gt_groups"]) == len(positions)
+        matches = self.get_dn_match_indices(positions, meta["dn_num_group"], meta["dn_gt_idx"])
+        if getattr(self, "_use_legacy_loss", False):
+            return self._forward_group_legacy(boxes, scores, batch, postfix="_dn", match_indices=matches)
+        return self._forward_group_batched(boxes, scores, batch, "_dn", [matches] * len(boxes))
 
     @staticmethod
     def get_dn_match_indices(

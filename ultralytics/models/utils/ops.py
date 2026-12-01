@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -10,8 +12,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from ultralytics.utils.metrics import bbox_iou
-from ultralytics.utils.npu import scatter_nd_update_
 from ultralytics.utils.ops import linear_sum_assignment, xywh2xyxy, xyxy2xywh
+from ultralytics.utils.torch_utils import TORCH_2_4
 
 
 class HungarianMatcher(nn.Module):
@@ -78,6 +80,11 @@ class HungarianMatcher(nn.Module):
             return torch.empty_like(cost, device="cpu", pin_memory=True).copy_(cost)
         return cost.cpu()
 
+    def _launch_match(self, boxes, scores, targets, labels, groups):
+        from .npu_matching import start_assignment
+
+        return start_assignment(self, boxes, scores, targets, labels, groups)
+
     def forward(
         self,
         pred_bboxes: torch.Tensor,
@@ -110,6 +117,11 @@ class HungarianMatcher(nn.Module):
 
         if sum(gt_groups) == 0:
             return [(torch.tensor([], dtype=torch.long), torch.tensor([], dtype=torch.long)) for _ in range(bs)]
+
+        if pred_bboxes.device.type == "npu":
+            pending = self._launch_match(pred_bboxes[None], pred_scores[None], gt_bboxes, gt_cls, gt_groups)
+            if pending is not None:
+                return pending.solve(packed=False)[0]
 
         gt_offsets_np = np.zeros(bs, dtype=np.int64)
         if bs > 1:
@@ -169,6 +181,77 @@ class HungarianMatcher(nn.Module):
         return list(zip(src_split, dst_split))
 
 
+def _make_denoising_mask(size, width, groups, device):
+    group = torch.arange(size, device=device) // (2 * width)
+    return (group[None, :] < groups) & (group[:, None] != group[None, :])
+
+
+@lru_cache(maxsize=8)
+def _cached_denoising_mask(size, width, groups, device, pid):
+    mask = _make_denoising_mask(size, width, groups, device)
+    stream = torch.npu.current_stream(device)
+    ready = torch.npu.Event()
+    ready.record(stream)
+    return mask, stream, ready
+
+
+def _denoising_mask(size, width, groups, device):
+    # 每个进程最多保留八张各不超过 4 MiB 的掩码。跨流读取等待首次写入。
+    if (
+        device.type != "npu"
+        or size * size > 4 * 1024 * 1024
+        or not TORCH_2_4
+        or torch.compiler.is_compiling()
+        or getattr(torch.npu, "is_current_stream_capturing", lambda: True)()
+    ):
+        return _make_denoising_mask(size, width, groups, device)
+    mask, producer, ready = _cached_denoising_mask(size, width, groups, device, os.getpid())
+    stream = torch.npu.current_stream(device)
+    if stream != producer:
+        ready.wait(stream)
+        mask.record_stream(stream)
+    # 返回独立张量，调用方可原地修改，不会改变随后批次的掩码。
+    return mask.clone()
+
+
+def _denoising_boxes(targets: torch.Tensor, groups: int, scale: float) -> torch.Tensor:
+    """共享各组的目标几何，保留正负样本的随机数次序和低精度舍入。"""
+    repeats = 2 * groups
+    total = len(targets)
+    if targets.requires_grad:
+        # 可微目标沿用逐副本的计算图，保留原有反向归约次序。
+        boxes = targets.repeat(repeats, 1)
+        corners = xywh2xyxy(boxes)
+        half_wh = boxes[:, 2:] * (0.5 * scale)
+        radius = torch.cat((half_wh, half_wh), dim=-1)
+        sign = torch.randint_like(boxes, 0, 2) * 2.0 - 1.0
+        part = torch.rand_like(boxes)
+        negative = torch.arange(len(boxes), device=boxes.device) % (2 * total) >= total
+        part = part + negative.to(part.dtype)[:, None]
+        part *= sign
+        corners += part * radius
+        return torch.logit(xyxy2xywh(corners.clamp_(0, 1)), eps=1e-6)
+
+    template = targets.new_empty((repeats * total, 4))
+    bits = torch.randint_like(template, 0, 2)
+    part = torch.rand_like(template)
+    if targets.device.type == "npu":
+        from .npu_matching import fused_denoising_boxes
+
+        result = fused_denoising_boxes(targets, bits, part, scale)
+        if result is not None:
+            return result
+    center, half = targets[:, :2], targets[:, 2:] / 2
+    corners = torch.cat((center - half, center + half), dim=-1)
+    half_wh = targets[:, 2:] * (0.5 * scale)
+    radius = torch.cat((half_wh, half_wh), dim=-1)
+    part.view(groups, 2, total, 4)[:, 1].add_(1)
+    perturbation = (part * (bits * 2.0 - 1.0)).view(repeats, total, 4) * radius
+    noisy = (corners + perturbation).clamp_(0, 1)
+    lo, hi = noisy[..., :2], noisy[..., 2:]
+    return torch.logit(torch.cat(((lo + hi) / 2, hi - lo), dim=-1), eps=1e-6).reshape(-1, 4)
+
+
 def get_cdn_group(
     batch: dict[str, Any] | None,
     num_classes: int,
@@ -217,9 +300,12 @@ def get_cdn_group(
     if (not training) or num_dn <= 0 or batch is None:
         return None, None, None, None
     gt_groups = batch["gt_groups"]
-    max_nums = min(max(gt_groups), num_dn)
+    largest_group = max(gt_groups, default=0)
+    max_nums = min(largest_group, num_dn)
     if max_nums == 0:
         return None, None, None, None
+
+    packed = batch.get("_packed_dn_indices", False) and batch["bboxes"].device.type == "npu"
 
     num_group = num_dn // max_nums  # always >= 1, because max_nums is capped at num_dn
     # Pad gt to max_num of a batch
@@ -231,78 +317,89 @@ def get_cdn_group(
     # Denoise a random subset of any image carrying more than num_dn boxes. Uncapped, num_group collapses to 1
     # and a 700-box image emits 1400 denoising queries against the 2 * num_dn budget, growing decoder self-attention
     # quadratically. The subset is redrawn on every call, so all boxes are still denoised across training.
-    if max(gt_groups) > max_nums:
-        offsets = torch.as_tensor([0, *gt_groups[:-1]]).cumsum_(0)
-        gt_idx = torch.cat(
-            [torch.randperm(n, device=gt_bbox.device)[:max_nums].sort().values + o for n, o in zip(gt_groups, offsets)]
-        )
+    cap_ready = None
+    if largest_group > max_nums:
+        starts = np.cumsum([0, *gt_groups])
+        kept = [min(n, max_nums) for n in gt_groups]
+        ends = np.cumsum([0, *kept])
+        chosen = np.concatenate([np.arange(start, start + count, dtype=np.int64) for start, count in zip(starts, kept)])
+        host_index = torch.from_numpy(chosen)
+        if gt_bbox.device.type == "npu":
+            host_index = host_index.pin_memory()
+        gt_idx = host_index.to(gt_bbox.device, non_blocking=True)
+        for image, n in enumerate(gt_groups):
+            # 原路径为每幅图采样一次，保留后续去噪和训练的随机数序列。
+            perm = torch.randperm(n, device=gt_bbox.device)
+            if n > max_nums:
+                chosen = perm[:max_nums].sort().values + int(starts[image])
+                gt_idx[int(ends[image]) : int(ends[image + 1])].copy_(chosen)
         gt_cls, gt_bbox, b_idx = gt_cls[gt_idx], gt_bbox[gt_idx], b_idx[gt_idx]
-        gt_groups = [min(n, max_nums) for n in gt_groups]
-        gt_idx = gt_idx.cpu()
+        gt_groups = kept
+        if gt_idx.device.type == "npu" and not packed:
+            copied = torch.empty_like(gt_idx, device="cpu", pin_memory=True)
+            copied.copy_(gt_idx, non_blocking=True)
+            cap_ready = torch.npu.Event()
+            cap_ready.record(torch.npu.current_stream(gt_idx.device))
+            gt_idx = copied
+        elif not packed:
+            gt_idx = gt_idx.cpu()
     else:
-        gt_idx = torch.arange(sum(gt_groups), dtype=torch.long, device="cpu")
+        gt_idx = None if packed else torch.arange(sum(gt_groups), dtype=torch.long, device="cpu")
     total_num = sum(gt_groups)
 
-    # Each group has positive and negative queries
-    dn_cls = gt_cls.repeat(2 * num_group)  # (2*num_group*bs*num, )
-    dn_bbox = gt_bbox.repeat(2 * num_group, 1)  # 2*num_group*bs*num, 4
-    dn_b_idx = b_idx.repeat(2 * num_group).view(-1)  # (2*num_group*bs*num, )
-
+    repeats = 2 * num_group
+    dn_cls = gt_cls.repeat(repeats)
     if cls_noise_ratio > 0:
-        # Apply class label noise to half of the samples
-        mask = torch.rand(dn_cls.shape, device=dn_cls.device) < (cls_noise_ratio * 0.5)
+        mask = torch.rand(dn_cls.shape, device=dn_cls.device) < cls_noise_ratio * 0.5
         new_label = torch.randint(0, num_classes, dn_cls.shape, dtype=dn_cls.dtype, device=dn_cls.device)
         dn_cls = torch.where(mask, new_label, dn_cls)
 
-    if box_noise_scale > 0:
-        known_bbox = xywh2xyxy(dn_bbox)
+    dn_bbox = (
+        _denoising_boxes(gt_bbox, num_group, box_noise_scale)
+        if box_noise_scale > 0
+        else gt_bbox.repeat(repeats, 1)
+    )
 
-        half_wh = dn_bbox[..., 2:] * (0.5 * box_noise_scale)
-        diff = torch.cat((half_wh, half_wh), dim=-1)  # 2*num_group*bs*num, 4
-
-        rand_sign = torch.randint_like(dn_bbox, 0, 2) * 2.0 - 1.0
-        rand_part = torch.rand_like(dn_bbox)
-        # 每组按正、负样本交替排列，组内后半段才是负样本。
-        neg_mask = (
-            torch.arange(dn_bbox.shape[0], dtype=torch.long, device=dn_bbox.device) % (2 * total_num) >= total_num
-        ).to(dtype=rand_part.dtype)
-        rand_part = rand_part + neg_mask.unsqueeze(-1)
-        rand_part *= rand_sign
-        known_bbox += rand_part * diff
-        known_bbox.clip_(min=0.0, max=1.0)
-        dn_bbox = xyxy2xywh(known_bbox)
-        dn_bbox = torch.logit(dn_bbox, eps=1e-6)  # inverse sigmoid
-
-    num_dn = int(max_nums * 2 * num_group)  # total denoising queries
-    dn_cls_embed = class_embed[dn_cls]  # bs*num * 2 * num_group, 256
-    padding_cls = torch.zeros(bs, num_dn, dn_cls_embed.shape[-1], device=gt_cls.device, dtype=dn_cls_embed.dtype)
-    padding_bbox = torch.zeros(bs, num_dn, 4, device=gt_bbox.device, dtype=dn_bbox.dtype)
-
-    # 保留上游去噪目标截断，并在 CPU 批量构造正样本索引。
-    gt_groups_cpu = torch.as_tensor(gt_groups, dtype=torch.long)
-    local_indices_cpu = torch.arange(max_nums, dtype=torch.long).unsqueeze(0).expand(bs, -1)
-    map_indices = local_indices_cpu[local_indices_cpu < gt_groups_cpu.unsqueeze(1)]
-    group_offsets_cpu = max_nums * 2 * torch.arange(num_group, dtype=torch.long).unsqueeze(1)
-    pos_idx_cpu = map_indices.unsqueeze(0) + group_offsets_cpu
-    dn_pos_idx = [p.reshape(-1) for p in pos_idx_cpu.split(list(gt_groups), dim=1)]
-
-    all_offsets = max_nums * torch.arange(2 * num_group, dtype=torch.long).unsqueeze(1)
-    map_indices = (map_indices.unsqueeze(0) + all_offsets).reshape(-1).to(gt_bbox.device)
-    scatter_indices = torch.stack((dn_b_idx, map_indices), dim=-1)
-    scatter_nd_update_(padding_cls, scatter_indices, dn_cls_embed)
-    scatter_nd_update_(padding_bbox, scatter_indices, dn_bbox)
+    num_dn = max_nums * repeats
+    sizes = np.asarray(gt_groups, dtype=np.int64)
+    starts = np.cumsum(sizes) - sizes
+    local = np.arange(total_num, dtype=np.int64) - np.repeat(starts, sizes)
+    rows = np.arange(repeats, dtype=np.int64)[:, None] * max_nums + local
+    local_slots = torch.from_numpy(rows)
+    if gt_bbox.device.type == "npu":
+        local_slots = local_slots.pin_memory()
+    local_slots = local_slots.to(gt_bbox.device, non_blocking=True)
+    slots = (b_idx.reshape(1, -1) * num_dn + local_slots).reshape(-1)
+    values = class_embed[dn_cls]
+    padding_cls = values.new_zeros(bs * num_dn, values.shape[-1])
+    padding_cls = padding_cls.index_copy_(0, slots, values).view(bs, num_dn, values.shape[-1])
+    padding_bbox = dn_bbox.new_zeros(bs * num_dn, 4).index_copy_(0, slots, dn_bbox).view(bs, num_dn, 4)
 
     tgt_size = num_dn + num_queries
     # 去噪键只对同组查询可见，匹配键对所有查询可见。
-    group = torch.arange(tgt_size, device=class_embed.device) // (2 * max_nums)
-    attn_mask = (group[None, :] < num_group) & (group[:, None] != group[None, :])
-    dn_meta = {
-        "dn_pos_idx": dn_pos_idx,
-        "dn_gt_idx": list(gt_idx.split(list(gt_groups))),  # gt each denoising query reconstructs
-        "dn_num_group": num_group,
-        "dn_num_split": [num_dn, num_queries],
-    }
+    attn_mask = _denoising_mask(tgt_size, max_nums, num_group, class_embed.device)
+    dn_meta = {"dn_num_group": num_group, "dn_num_split": [num_dn, num_queries]}
+    if packed:
+        # 图像、组内正查询和原始 GT 使用同一顺序。截取的 GT 索引直接在设备上读取。
+        image = np.repeat(np.arange(bs), sizes * num_group)
+        position = np.arange(len(image)) - starts[image] * num_group
+        group, within = np.divmod(position, sizes[image])
+        host = torch.empty((3, len(image)), dtype=torch.long, device="cpu", pin_memory=True)
+        columns = host.numpy()
+        columns[0] = image
+        columns[1] = group * (2 * max_nums) + within
+        columns[2] = starts[image] + within
+        matches = host.to(gt_bbox.device, non_blocking=True)
+        if gt_idx is not None:
+            matches[2].copy_(gt_idx.index_select(0, matches[2]))
+        dn_meta["dn_match_indices"] = matches
+    else:
+        pos_idx_cpu = torch.from_numpy(rows[::2])
+        dn_meta["dn_pos_idx"] = [p.reshape(-1) for p in pos_idx_cpu.split(gt_groups, dim=1)]
+        dn_meta["dn_gt_idx"] = list(gt_idx.split(list(gt_groups)))
 
+    if cap_ready is not None:
+        cap_ready.synchronize()
     return (
         padding_cls.to(class_embed.device),
         padding_bbox.to(class_embed.device),
