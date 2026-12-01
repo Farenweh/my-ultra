@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 import warnings
-from contextlib import nullcontext, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from copy import copy, deepcopy
 from datetime import datetime
 from functools import partial
@@ -480,11 +480,17 @@ class BaseTrainer(CallbackHost):
             **ddp_kwargs,
         )
 
+    @contextmanager
     def _gradient_sync_context(self, do_step: bool):
-        """Eager DDP 仅在累积窗口的最后一个微步同步，编译模式沿用逐步同步。"""
-        if self.world_size > 1 and not self.args.compile and not do_step:
-            return self.model.no_sync()
-        return nullcontext()
+        """按梯度累积策略运行微步，NPU 上在模型参数接受梯度前核对异步匹配。"""
+        sync = self.model.no_sync() if self.world_size > 1 and not self.args.compile and not do_step else nullcontext()
+        checks = nullcontext()
+        if self.device.type == "npu":
+            from ultralytics.models.utils.npu_matching import checked_training_step
+
+            checks = checked_training_step()
+        with sync, checks:
+            yield
 
     def _resolve_val_batch_size(self, train_batch_size: int) -> int:
         """解析训练期间验证 dataloader 的 batch size。"""

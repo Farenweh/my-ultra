@@ -1124,7 +1124,13 @@ class RTDETRDetectionModel(DetectionModel):
             targets = self._prepare_targets(batch)
 
         if preds is None:
-            preds = self.predict(img, batch=targets)
+            decoder_targets = targets
+            if img.device.type == "npu" and self.training and not getattr(self.criterion, "_use_legacy_loss", False):
+                from ultralytics.models.utils.loss import RTDETRDetectionLoss
+
+                if type(self.criterion) is RTDETRDetectionLoss:
+                    decoder_targets = dict(targets, _packed_dn_indices=True)
+            preds = self.predict(img, batch=decoder_targets)
         dec_bboxes, dec_scores, enc_bboxes, enc_scores, dn_meta = preds if self.training else preds[1]
         if dn_meta is None:
             dn_bboxes, dn_scores = None, None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 import torch
 
 from ultralytics.models.utils.loss import RTDETRDetectionLoss
@@ -140,3 +141,107 @@ def test_hungarian_padding_mixed_empty_groups_matches_per_image():
     for (batched_src, batched_dst), (expected_src, expected_dst) in zip(batched, expected):
         assert torch.equal(batched_src, expected_src)
         assert torch.equal(batched_dst, expected_dst)
+
+
+def test_denoising_embedding_gradient_storage_and_noise_free_boxes():
+    """截断后每个正、负位置均对应原框，嵌入梯度可直接交给融合优化器。"""
+    groups = [2, 0, 6]
+    classes, width = 7, 13
+    batch = {
+        "bboxes": torch.rand(sum(groups), 4),
+        "cls": torch.tensor([2, 1, 0, 0, 3, 2, 4, 6]),
+        "gt_groups": groups,
+        "batch_idx": torch.arange(len(groups)).repeat_interleave(torch.tensor(groups)),
+    }
+    weight = torch.randn(classes, width, requires_grad=True)
+    embeddings, boxes, _, meta = get_cdn_group(
+        batch, classes, 19, weight, num_dn=4, cls_noise_ratio=0, box_noise_scale=0, training=True
+    )
+    upstream = torch.randn_like(embeddings)
+    expected_gradient = torch.zeros_like(weight)
+    for image, (gt, positive) in enumerate(zip(meta["dn_gt_idx"], meta["dn_pos_idx"])):
+        positions = torch.cat((positive, positive + 4))
+        original = gt.repeat(2)
+        torch.testing.assert_close(boxes[image, positions], batch["bboxes"][original])
+        expected_gradient.index_add_(0, batch["cls"][original], upstream[image, positions])
+    gradient = torch.autograd.grad(embeddings, weight, upstream)[0]
+    torch.testing.assert_close(gradient, expected_gradient)
+    assert gradient.storage_offset() == 0
+    assert gradient.untyped_storage().nbytes() == gradient.numel() * gradient.element_size()
+
+
+@pytest.mark.skipif(not hasattr(torch, "npu") or not torch.npu.is_available(), reason="需要可用的昇腾 NPU")
+@pytest.mark.parametrize("budget", [3, 17])
+def test_packed_denoising_training_indices_and_mask(budget):
+    """稠密截断与多组查询都保留原 GT 序号，重复调用的掩码可独立原地修改。"""
+    device = torch.device("npu", torch.npu.current_device())
+    groups, classes, queries = [2, 0, 7], 5, 13
+    gen = torch.Generator().manual_seed(691)
+    batch = dict(
+        gt_groups=groups, cls=torch.randint(classes, (sum(groups),), generator=gen).to(device),
+        bboxes=torch.rand(sum(groups), 4, generator=gen).to(device),
+        batch_idx=torch.repeat_interleave(torch.arange(len(groups)), torch.tensor(groups)).to(device),
+    )
+    embedding = torch.randn(classes, 7, generator=gen).to(device)
+    torch.manual_seed(912)
+    ordinary = get_cdn_group(batch, classes, queries, embedding, num_dn=budget, training=True)
+    torch.manual_seed(912)
+    stream = torch.npu.Stream(device=device)
+    stream.wait_stream(torch.npu.current_stream(device))
+    with torch.npu.stream(stream):
+        packed = get_cdn_group(dict(batch, _packed_dn_indices=True), classes, queries, embedding, num_dn=budget, training=True)
+        checked = [v.cpu() for v in packed[:3]]
+        packed[2].logical_not_()
+        indices = packed[3]["dn_match_indices"].cpu()
+    for actual, expected in zip(checked, ordinary[:3], strict=True):
+        assert torch.equal(actual, expected.cpu())
+    meta = ordinary[3]
+    matches = RTDETRDetectionLoss.get_dn_match_indices(meta["dn_pos_idx"], meta["dn_num_group"], meta["dn_gt_idx"])
+    (image, query), target = RTDETRDetectionLoss._get_index(matches)
+    assert torch.equal(indices, torch.stack((image, query, target)))
+    assert torch.equal(ordinary[2].cpu(), checked[2])
+
+
+@pytest.mark.parametrize("use_fl,use_vfl", [(False, False), (True, False), (True, True)])
+def test_empty_targets_keep_classification_gradient_and_independent_dn_zeros(use_fl, use_vfl):
+    """全负图仍对分类预测求梯度，对一个去噪占位损失的修改不影响其他项。"""
+    from ultralytics.models.utils.loss import RTDETRDetectionLoss
+
+    classes, queries = 5, 11
+    scores = torch.randn(3, 2, queries, classes, generator=torch.Generator().manual_seed(108)).requires_grad_()
+    boxes = torch.zeros(3, 2, queries, 4)
+    batch = {"cls": torch.empty(0, dtype=torch.long), "bboxes": torch.empty(0, 4), "gt_groups": [0, 0]}
+    criterion = RTDETRDetectionLoss(nc=classes, use_fl=use_fl, use_vfl=use_vfl)
+    actual = criterion((boxes, scores), batch)
+
+    labels = torch.zeros_like(scores)
+    per_class = torch.nn.functional.binary_cross_entropy_with_logits(scores, labels, reduction="none")
+    if use_fl:
+        negative_weight = (1 - (1 - scores.sigmoid())).pow(criterion.fl.gamma) * (1 - criterion.fl.alpha)
+        expected = (per_class * negative_weight).mean(2).sum((1, 2)) / (1 / queries)
+    else:
+        expected = per_class.mean(2).sum((1, 2))
+    torch.testing.assert_close(actual["loss_class"], expected[-1])
+    torch.testing.assert_close(actual["loss_class_aux"], expected[:-1].sum())
+    computed_grad = torch.autograd.grad(actual["loss_class"] + actual["loss_class_aux"], scores)[0]
+    torch.testing.assert_close(computed_grad, torch.autograd.grad(expected.sum(), scores)[0])
+    placeholders = [value for key, value in actual.items() if key.endswith("_dn")]
+    assert all(value.ndim == 0 and value.item() == 0 for value in placeholders)
+    placeholders[0].fill_(1)
+    assert all(value.item() == 0 for value in placeholders[1:])
+
+
+def test_npu_without_capture_query_uses_synchronous_paths(monkeypatch):
+    """缺少流捕获查询时沿用普通掩码和同步求解。"""
+    from types import SimpleNamespace
+
+    from ultralytics.models.utils import npu_matching, ops
+
+    device = SimpleNamespace(type="npu")
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(), raising=False)
+    sentinel = object()
+    monkeypatch.setattr(ops, "_make_denoising_mask", lambda *args: sentinel)
+    assert ops._denoising_mask(7, 1, 1, device) is sentinel
+    monkeypatch.setattr(npu_matching, "_native_solver", lambda: object())
+    pending = npu_matching.PendingAssignment(torch.empty(1, 1, 1), object(), (1,))
+    assert pending.queue_indices(device) is None
