@@ -257,8 +257,8 @@ def test_setup_train_resolves_ascend_runtime_modes(
     ("closed", "opened", "expected"),
     [(0.8, 1.0, False), (0.99, 1.0, True), (1.1, 1.0, True), (None, 1.0, None), (1.0, None, None)],
 )
-def test_npu_format_benchmark_decision(monkeypatch, closed, opened, expected):
-    """两次测速成功后才放置正式权重，任一候选失败立即报错。"""
+def test_npu_format_benchmark_decision(monkeypatch, tmp_path, closed, opened, expected):
+    """两种候选都成功后缓存计时，失败时直接报错。"""
     from contextlib import nullcontext
 
     from ultralytics.engine import npu_format
@@ -277,6 +277,8 @@ def test_npu_format_benchmark_decision(monkeypatch, closed, opened, expected):
     monkeypatch.setattr(npu_format, "_sample_batch", lambda *args: batch)
     monkeypatch.setattr(npu_format, "_preserve_rng", lambda *args: nullcontext())
     monkeypatch.setattr(npu_format, "_measure", measure)
+    monkeypatch.setattr(npu_format, "_FORMAT_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(npu_format, "_format_cache_key", lambda *args: "配置")
     config = SimpleNamespace(allow_internal_format=None)
     monkeypatch.setattr(torch, "npu", SimpleNamespace(config=config, empty_cache=lambda: None), raising=False)
     model = mock.Mock()
@@ -287,11 +289,127 @@ def test_npu_format_benchmark_decision(monkeypatch, closed, opened, expected):
             npu_format.select_internal_format(trainer, 2, 0.01)
         model.to.assert_not_called()
         assert seen == ([False] if closed is None else [False, True])
+        assert not list(tmp_path.iterdir())
     else:
         npu_format.select_internal_format(trainer, 2, 0.01)
         model.to.assert_called_once_with(trainer.device)
         assert config.allow_internal_format is expected
         assert seen == [False, True]
+        assert json.loads((tmp_path / "配置.json").read_text()) == {"closed_seconds": closed, "open_seconds": opened}
+
+        trainer.model = model
+        config.allow_internal_format = None
+        monkeypatch.setattr(npu_format, "_sample_batch", mock.Mock(side_effect=AssertionError("命中缓存后不应取样")))
+        npu_format.select_internal_format(trainer, 2, 0.01)
+        assert config.allow_internal_format is expected
+        assert seen == [False, True]
+
+
+def test_npu_format_cache_key_tracks_training_configuration(monkeypatch):
+    """实际批量、精度、冻结层和优化器执行路径影响缓存键。"""
+    import numpy as np
+
+    from ultralytics.engine import npu_format
+
+    monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace(__version__="模拟版本"))
+    monkeypatch.setattr(torch, "npu", SimpleNamespace(get_device_name=lambda device: "910B2"), raising=False)
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2,4")
+    trainer = SimpleNamespace(
+        model=torch.nn.Linear(4, 2),
+        train_loader=torch.utils.data.DataLoader(torch.zeros(8, 4), batch_size=4),
+        args=SimpleNamespace(
+            model="model.yaml", name="train", optimizer="auto", imgsz=640,
+            data="data1.yaml", seed=1, epochs=5, weight_decay=0.01, device="0",
+        ),
+        device=torch.device("privateuseone:0"),
+        world_size=1,
+        accumulate=2,
+        amp_enabled=True,
+        amp_dtype=torch.float16,
+        _resolve_auto_optimizer_name=BaseTrainer._resolve_auto_optimizer_name,
+    )
+
+    def cache_key(iterations=100, decay=0.01):
+        return npu_format._format_cache_key(trainer, iterations, decay)
+
+    original = cache_key()
+    trainer.args.model = "weights/last.pt"
+    trainer.args.name = "train2"
+    trainer.args.data = "data2.yaml"
+    trainer.args.seed = 2
+    trainer.args.epochs = 10
+    trainer.args.weight_decay = 0.02
+    assert cache_key(iterations=10000, decay=0.02) == original
+    assert cache_key(iterations=10001) != original
+    assert cache_key(decay=0) != original
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer.args, "optimizer", "AdamW")
+        assert cache_key(iterations=10001) == original
+    with monkeypatch.context() as patch:
+        patch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,2,4")
+        patch.setattr(trainer, "device", torch.device("privateuseone:1"))
+        patch.setattr(trainer.args, "device", "1")
+        assert cache_key() == original
+        patch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,3,4")
+        assert cache_key() != original
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer, "amp_dtype", torch.bfloat16)
+        assert cache_key() != original
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer, "accumulate", 4)
+        assert cache_key() != original
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer, "train_loader", torch.utils.data.DataLoader(torch.zeros(9, 4), batch_size=4, drop_last=True))
+        assert cache_key() == original
+        patch.setattr(trainer, "train_loader", torch.utils.data.DataLoader(torch.zeros(3, 4), batch_size=4))
+        assert cache_key() != original
+        patch.setattr(trainer, "train_loader", torch.utils.data.DataLoader(torch.zeros(3, 4), batch_size=4, drop_last=True))
+        assert cache_key() == ""
+    with monkeypatch.context() as patch:
+        dataset = torch.utils.data.TensorDataset(torch.zeros(8, 4))
+        dataset.batch_shapes = np.array([[320, 640], [640, 640]])
+        patch.setattr(trainer, "train_loader", torch.utils.data.DataLoader(dataset, batch_size=4))
+        rectangular = cache_key()
+        dataset.batch_shapes = np.array([[320, 640], [640, 640], [320, 640]])
+        assert cache_key() == rectangular
+        dataset.batch_shapes = np.array([[640, 320], [640, 640]])
+        assert cache_key() != rectangular
+    trainer.model.weight.requires_grad_(False)
+    assert cache_key() != original
+
+
+def test_npu_format_ddp_cache_requires_matching_configs_on_all_ranks(monkeypatch, tmp_path):
+    """多卡只有 rank 0 访问磁盘，任一 rank 配置变化时所有 rank 一起重测。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import timedelta
+
+    from ultralytics.engine import npu_format
+
+    thread = threading.local()
+    monkeypatch.setattr(npu_format, "dist", SimpleNamespace(get_rank=lambda: thread.rank))
+    monkeypatch.setattr(npu_format, "_FORMAT_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(npu_format, "_format_cache_key", lambda trainer, *args: trainer.fingerprint)
+
+    def lookup(configs):
+        store = torch.distributed.HashStore()
+        store.set_timeout(timedelta(seconds=5))
+
+        def run(rank):
+            thread.rank = rank
+            trainer = SimpleNamespace(world_size=2, _format_store=store, fingerprint=configs[rank] * 64)
+            path, times = npu_format._lookup_format_cache(trainer, 1, 0.01)
+            return path, tuple(times) if times else None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return list(pool.map(run, (0, 1)))
+
+    (path, times), other_rank = lookup(("a", "b"))
+    assert path.parent == tmp_path and times is None and other_rank == (None, None)
+    npu_format._write_format_cache(path, (0.2, 0.3))
+    assert lookup(("a", "b")) == [(path, (0.2, 0.3)), (None, (0.2, 0.3))]
+    assert lookup(("a", "c"))[1] == (None, None)
+    path.write_text('{"closed_seconds": 0, "open_seconds": 0.3}')
+    assert lookup(("a", "b")) == [(path, None), (None, None)]
 
 
 def test_npu_format_probe_keeps_training_sampler():
@@ -384,6 +502,7 @@ def test_npu_format_ddp_votes_after_one_rank_fails(monkeypatch):
     )
     monkeypatch.setattr(npu_format, "dist", fake_dist)
     monkeypatch.setattr(npu_format, "_monitor_probe", lambda trainer: nullcontext())
+    monkeypatch.setattr(npu_format, "_format_cache_key", lambda *args: "")
     monkeypatch.setattr(npu_format, "_preserve_rng", lambda device: nullcontext())
     monkeypatch.setattr(npu_format, "_sample_batch", lambda *args: {"img": torch.zeros(2, 1)})
 

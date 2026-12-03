@@ -2,13 +2,16 @@
 """在正式优化器和 DDP 建立前，按当前训练负载选择昇腾存储格式。"""
 
 import gc
+import hashlib
 import itertools
+import json
 import math
 import os
 import random
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from copy import copy, deepcopy
@@ -18,9 +21,14 @@ import numpy as np
 import torch
 from torch import distributed as dist
 
-from ultralytics.utils import LOGGER
+from ultralytics import __version__
+from ultralytics.utils import GIT, LOGGER, ROOT
 from ultralytics.utils.checks import check_amp
-from ultralytics.utils.torch_utils import ModelEMA, _get_distributed_store, autocast
+from ultralytics.utils.torch_utils import ModelEMA, _get_distributed_store, autocast, unwrap_model
+
+
+_FORMAT_CACHE_DIR = ROOT.parent / ".cache" / "npu_format"
+_FORMAT_CACHE_VERSION = 2
 
 
 def supports_batched_grad_copy(device):
@@ -164,6 +172,136 @@ def _local_phase(trainer):
             raise RuntimeError(f"rank {rank}：{reason.decode(errors='replace')}") from failure
 
 
+def _format_cache_key(trainer, iterations, weight_decay):
+    """记录影响测速的模型结构、本地训练负载和运行时配置。"""
+    import torch_npu
+
+    model = unwrap_model(trainer.model)
+    loader = trainer.train_loader
+    if not len(loader):
+        return ""
+    # 测速只重放第一批。分片取样不满一批时，以实际样本数为准。
+    batch_size = min(loader.batch_size, len(loader.sampler))
+    batch_shapes = getattr(loader.dataset, "batch_shapes", None)
+    get_cann_version = getattr(torch.npu, "get_cann_version", None)
+    get_task_queue_enable = getattr(torch.npu, "get_task_queue_enable", None)
+    device_id = trainer.device.index
+    if device_id is None:
+        device_id = torch.npu.current_device()
+    visible_devices = os.getenv("ASCEND_RT_VISIBLE_DEVICES")
+    if visible_devices is not None:
+        # 多卡通信依赖实际选中的设备，扩大可见列表本身无需重测。
+        device_id = int(visible_devices.split(",")[device_id])
+    optimizer_name = str(trainer.args.optimizer).lower()
+    if optimizer_name == "auto":
+        optimizer_name = trainer._resolve_auto_optimizer_name(iterations).lower()
+    excluded_args = {
+        "model", "pretrained", "resume", "project", "name", "save_dir", "exist_ok",
+        "data", "fraction", "seed", "drop_last", "epochs", "time", "iters_per_epoch", "nbs",
+        "amp", "optimizer", "weight_decay", "device",
+    }
+    config = {
+        "version": _FORMAT_CACHE_VERSION,
+        "code": (__version__, GIT.commit),
+        "runtime": (
+            torch.__version__,
+            torch.version.git_version,
+            torch_npu.__version__,
+            getattr(getattr(torch_npu, "version", None), "git_version", None),
+            get_cann_version() if get_cann_version else None,
+            get_task_queue_enable() if get_task_queue_enable else None,
+        ),
+        "device": (
+            torch.npu.get_device_name(trainer.device),
+            device_id,
+            trainer.world_size,
+            getattr(trainer, "local_world_size", trainer.world_size),
+        ),
+        "env": {
+            key: value
+            for key, value in os.environ.items()
+            if key.startswith(("USE_ASCEND_", "USE_BATCHED_", "ULTRALYTICS_DDP_", "HCCL_", "TORCH_HCCL_"))
+            or key in {"ASCEND_LAUNCH_BLOCKING", "PYTORCH_NPU_ALLOC_CONF", "TASK_QUEUE_ENABLE"}
+        },
+        "trainer": (type(trainer).__module__, type(trainer).__qualname__),
+        "args": {key: value for key, value in vars(trainer.args).items() if key not in excluded_args},
+        "architecture": getattr(model, "yaml", None),
+        "modules": [
+            (name, type(layer).__module__, type(layer).__qualname__, layer.extra_repr())
+            for name, layer in model.named_modules()
+        ],
+        "parameters": [(name, tuple(p.shape), str(p.dtype), p.requires_grad) for name, p in model.named_parameters()],
+        "buffers": [(name, tuple(b.shape), str(b.dtype)) for name, b in model.named_buffers()],
+        "batch_size": batch_size,
+        "rect_shapes": np.unique(batch_shapes, axis=0).tolist() if batch_shapes is not None else None,
+        # 标准训练入口根据实际 AMP 精度启用 GradScaler。
+        "amp": str(trainer.amp_dtype) if trainer.amp_enabled else None,
+        "accumulate": trainer.accumulate,
+        "optimizer": (optimizer_name, weight_decay != 0),
+    }
+    return hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _read_format_cache(path):
+    """仅接受两种格式都具有有限、正计时的缓存记录。"""
+    try:
+        times = json.loads(path.read_text(encoding="utf-8"))
+        closed, opened = times["closed_seconds"], times["open_seconds"]
+        if all(type(value) in {float, int} and math.isfinite(value) and value > 0 for value in (closed, opened)):
+            return closed, opened
+        raise ValueError("缓存计时无效")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
+        LOGGER.warning(f"昇腾私有格式测速缓存读取失败，将重新测速：{error}")
+        return None
+
+
+def _write_format_cache(path, times):
+    """每个配置独立存档，原子替换让并发读取只看到完整记录。"""
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+            temporary = Path(file.name)
+            json.dump({"closed_seconds": times[0], "open_seconds": times[1]}, file)
+        temporary.replace(path)
+        temporary = None
+    except OSError as error:
+        LOGGER.warning(f"昇腾私有格式测速缓存写入失败：{error}")
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as error:
+                LOGGER.warning(f"昇腾私有格式测速临时文件清理失败：{error}")
+
+
+def _lookup_format_cache(trainer, iterations, weight_decay):
+    """多卡汇总所有 rank 的配置，仅由 rank 0 读写缓存并发布结果。"""
+    try:
+        key = _format_cache_key(trainer, iterations, weight_decay)
+    except Exception as error:
+        LOGGER.warning(f"无法生成昇腾私有格式测速缓存键，将重新测速：{error}")
+        key = ""
+
+    store = None
+    if trainer.world_size > 1:
+        rank = dist.get_rank()
+        store = trainer._format_store
+        keys = [f"cache/key/{index}" for index in range(trainer.world_size)]
+        store.set(keys[rank], key)
+        if rank != 0:
+            return None, json.loads(store.get("cache/result"))
+        fingerprints = store.multi_get(keys)
+        key = hashlib.sha256(b"".join(fingerprints)).hexdigest() if all(fingerprints) else ""
+    path = _FORMAT_CACHE_DIR / f"{key}.json" if key else None
+    times = _read_format_cache(path) if path else None
+    if store is not None:
+        store.set("cache/result", json.dumps(times))
+    return path, times
+
+
 def _backward(probe, batch, do_step):
     """以正式训练的损失缩放和梯度同步策略运行一个微步。"""
     with probe._gradient_sync_context(do_step):
@@ -271,8 +409,11 @@ def _benchmark(trainer, iterations, weight_decay):
         try:
             _progress(trainer, "准备候选模型和优化器")
             with _preserve_rng(trainer.device):
-                times[enabled] = _measure(trainer, batch, enabled, iterations, weight_decay)
-            LOGGER.info(f"昇腾私有格式{mode}：{times[enabled] * 1000:.2f} ms/训练微步")
+                duration = _measure(trainer, batch, enabled, iterations, weight_decay)
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError("测速耗时无效")
+            times[enabled] = duration
+            LOGGER.info(f"昇腾私有格式{mode}：{duration * 1000:.2f} ms/训练微步")
             _progress(trainer, "释放候选资源")
             gc.collect()
             torch.npu.empty_cache()
@@ -280,12 +421,11 @@ def _benchmark(trainer, iterations, weight_decay):
             raise RuntimeError(f"{mode}私有格式的候选失败：{error}") from error
         finally:
             del trainer._format_candidate
-    # 关闭需节省超过 2% 的时间，避免微小的计时波动改变原默认值。
-    return times[False] >= 0.98 * times[True]
+    return times[False], times[True]
 
 
 def select_internal_format(trainer, iterations, weight_decay):
-    """各 rank 以本地训练分片和相同的候选顺序测速，再按全局结果放置正式权重。"""
+    """复用同配置的全局计时，缓存未命中时各 rank 使用本地训练分片测速。"""
     with _monitor_probe(trainer):
         _select_internal_format(trainer, iterations, weight_decay)
 
@@ -293,14 +433,23 @@ def select_internal_format(trainer, iterations, weight_decay):
 def _select_internal_format(trainer, iterations, weight_decay):
     start = time.perf_counter()
     try:
+        _progress(trainer, "查找测速缓存")
+        cache_path, times = _lookup_format_cache(trainer, iterations, weight_decay)
+        cached = times is not None
         with _local_phase(trainer):
             trainer.model.cpu()
-        with _preserve_rng(trainer.device):
-            enabled = _benchmark(trainer, iterations, weight_decay)
+        if not cached:
+            with _preserve_rng(trainer.device):
+                times = _benchmark(trainer, iterations, weight_decay)
+        # 关闭需节省超过 2% 的时间，避免微小的计时波动改变原默认值。
+        closed, opened = times
+        enabled = closed >= 0.98 * opened
         _progress(trainer, "放置正式训练权重")
         with _local_phase(trainer):
             torch.npu.config.allow_internal_format = enabled
             trainer.model = trainer.model.to(trainer.device)
+        if not cached and cache_path is not None:
+            _write_format_cache(cache_path, times)
     except Exception as error:
         LOGGER.error(f"昇腾私有格式测速失败，终止训练：{error}")
         if trainer.world_size > 1:
@@ -315,5 +464,11 @@ def _select_internal_format(trainer, iterations, weight_decay):
                 LOGGER.error(f"测速异常后无法关闭 HCCL 通信组，立即退出此 rank：{cleanup_error}")
                 os._exit(1)
         raise
-    elapsed = time.perf_counter() - start
-    LOGGER.info(f"昇腾私有格式自动选择：{'开启' if enabled else '关闭'}，启动测速耗时 {elapsed:.1f} 秒")
+    mode = "开启" if enabled else "关闭"
+    if cached:
+        LOGGER.info(
+            f"昇腾私有格式测速缓存命中：选择{mode}（关闭 {closed * 1000:.2f} / 开启 {opened * 1000:.2f} ms/训练微步）"
+        )
+    else:
+        elapsed = time.perf_counter() - start
+        LOGGER.info(f"昇腾私有格式自动选择：{mode}，启动测速耗时 {elapsed:.1f} 秒")

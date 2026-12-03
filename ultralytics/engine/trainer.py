@@ -2094,6 +2094,11 @@ class BaseTrainer(CallbackHost):
             self.train_loader.dataset.close_mosaic(hyp=copy(self.args))
         self._invalidate_train_cycle_iterator()
 
+    @staticmethod
+    def _resolve_auto_optimizer_name(iterations):
+        """按预计迭代次数选择实际使用的优化器。"""
+        return "MuSGD" if iterations > 10000 else "AdamW"
+
     def build_optimizer(self, model, name="auto", lr=0.001, momentum=0.9, decay=1e-5, iterations=1e5):
         """Construct an optimizer for the given model.
 
@@ -2123,7 +2128,8 @@ class BaseTrainer(CallbackHost):
             )
             nc = self.data.get("nc", 10)  # number of classes
             lr_fit = round(0.002 * 5 / (4 + nc), 6)  # lr0 fit equation to 6 decimal places
-            name, lr, momentum = ("MuSGD", 0.01, 0.9) if iterations > 10000 else ("AdamW", lr_fit, 0.9)
+            name = self._resolve_auto_optimizer_name(iterations)
+            lr, momentum = (0.01 if name == "MuSGD" else lr_fit), 0.9
             self.args.optimizer, self.args.lr0 = name, lr  # resume rebuilds this choice from train_args
             self.args.warmup_bias_lr = 0.0  # start bias warmup at zero
 
