@@ -79,6 +79,7 @@ from ultralytics.utils.dist import (
     is_k8s_distributed_parent,
     is_k8s_training_enabled,
     normalize_k8s_launch_config,
+    run_ddp_command,
 )
 from ultralytics.utils.files import get_latest_run
 from ultralytics.utils.patches import override_configs
@@ -338,6 +339,7 @@ class BaseTrainer(CallbackHost):
     def train(self):
         """Execute the training process, using DDP subprocess for multi-GPU or direct training for single-GPU."""
         # Run subprocess if DDP training, else train normally
+        completed = False
         try:
             self._validate_distributed_batch_size()
             if self.ddp:
@@ -353,7 +355,7 @@ class BaseTrainer(CallbackHost):
                     else:
                         cmd, file = generate_ddp_command(self)
                     LOGGER.info(f"{colorstr('DDP:')} debug command {' '.join(cmd)}")
-                    subprocess.run(cmd, check=True)
+                    run_ddp_command(cmd, file)
                     if RANK in {-1, 0}:
                         self._training_result = self._load_training_result(Path(file).with_suffix(".result.pt"))
                 finally:
@@ -362,11 +364,14 @@ class BaseTrainer(CallbackHost):
 
             else:
                 self._do_train()
+                completed = True
         finally:
             unset_deterministic()  # never leave deterministic state on, including the DDP parent and failed runs
             if not self.ddp:
-                self.run_callbacks("teardown")
-                self._teardown_train_resources()
+                try:
+                    self.run_callbacks("teardown")
+                finally:
+                    self._teardown_train_resources(completed=completed)
 
     def _validate_distributed_batch_size(self):
         """确保全局 batch 可以平均分给全部分布式进程。"""
@@ -1189,18 +1194,28 @@ class BaseTrainer(CallbackHost):
         except Exception:
             pass
 
-    def _teardown_train_resources(self) -> None:
+    def _teardown_train_resources(self, *, completed: bool) -> None:
         """在加速器 context 仍有效时释放 dataloader 和分布式资源。"""
+        distributed = self.world_size > 1 and dist.is_available() and dist.is_initialized()
+        if distributed and not completed and self.device.type == "npu":
+            # 异常退出时，各 rank 可能正处于不同的 collective。先中止 HCCL，唤醒仍在等待的 rank。
+            try:
+                backend = dist.group.WORLD._get_backend(self.device)
+                backend.abort_hccl_comm("昇腾分布式训练提前退出")
+            except (AttributeError, RuntimeError) as error:
+                LOGGER.warning(f"关闭 HCCL 通信时出错：{error}")
         self._shutdown_loader_workers(getattr(self, "train_loader", None))
         self._shutdown_loader_workers(getattr(self, "test_loader", None))
-        if self.world_size <= 1 or not dist.is_available() or not dist.is_initialized():
+        if not distributed:
             return
         try:
-            self._sync_vram_device()
+            if completed:
+                self._sync_vram_device()
             if isinstance(self.model, nn.parallel.DistributedDataParallel):
                 self.model = self.model.module
-            gc.collect()
-            dist.barrier()
+            if completed:
+                gc.collect()
+                dist.barrier()
         finally:
             dist.destroy_process_group()
 

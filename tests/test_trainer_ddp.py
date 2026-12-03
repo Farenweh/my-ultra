@@ -164,13 +164,36 @@ def test_train_rejects_invalid_distributed_batch_before_launch(monkeypatch, ddp,
     trainer.ddp = ddp
     cleaned = []
     trainer.callbacks = {"teardown": [lambda _: cleaned.append("回调")]}
-    trainer._teardown_train_resources = lambda: cleaned.append("资源")
+    trainer._teardown_train_resources = lambda *, completed: cleaned.append("资源")
     trainer._do_train = lambda: pytest.fail("不应开始训练")
     monkeypatch.setattr(trainer_module, "unset_deterministic", lambda: None)
 
     with pytest.raises(ValueError, match="WORLD_SIZE=2"):
         trainer.train()
     assert cleaned == ([] if ddp else ["回调", "资源"])
+
+
+def test_interrupted_npu_training_aborts_hccl_without_barrier(monkeypatch):
+    """提前退出先中止 HCCL，然后关闭数据 worker 和进程组。"""
+    trainer = object.__new__(BaseTrainer)
+    trainer.world_size = 2
+    trainer.device = SimpleNamespace(type="npu")
+    trainer.model = nn.Linear(2, 2)
+    events = []
+    trainer.train_loader = SimpleNamespace(iterator=SimpleNamespace(_shutdown_workers=lambda: events.append("数据")))
+    trainer._sync_vram_device = lambda: pytest.fail("提前退出时不应等待设备同步")
+    backend = SimpleNamespace(abort_hccl_comm=lambda reason: events.append("中止"))
+    world = SimpleNamespace(_get_backend=lambda device: backend)
+    fake_dist = SimpleNamespace(
+        group=SimpleNamespace(WORLD=world),
+        is_available=lambda: True,
+        is_initialized=lambda: True,
+        barrier=lambda: pytest.fail("提前退出时不应进入 barrier"),
+        destroy_process_group=lambda: events.append("关闭"),
+    )
+    monkeypatch.setattr(trainer_module, "dist", fake_dist)
+    trainer._teardown_train_resources(completed=False)
+    assert events == ["中止", "数据", "关闭"]
 
 
 @pytest.mark.parametrize("batch", (2, 4, 8))

@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import runpy
+import signal
+import subprocess
+import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -163,9 +169,57 @@ def test_generate_ddp_file_serializes_resolved_save_dir(tmp_path):
     torch.testing.assert_close(state["model"].weight, trainer.model.weight)
     assert state["callbacks"]["on_train_start"][0](trainer) == trainer.save_dir
     assert str(state_path) in runner.read_text(encoding="utf-8")
+    cancel_path = runner.with_suffix(".cancel")
+    cancel_path.touch()
     dist_utils.ddp_cleanup(trainer, runner)
     assert not runner.exists()
     assert not state_path.exists()
+    assert not cancel_path.exists()
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_ddp_ctrl_c_waits_for_worker_shutdown(monkeypatch, tmp_path, timed_out):
+    """Ctrl+C 后等待各 rank 退出，超时才通知启动器终止剩余进程。"""
+    command = ["torchrun"]
+    runner = tmp_path / "train.py"
+    waits = []
+
+    def wait(timeout=None):
+        waits.append(timeout)
+        if len(waits) == 1:
+            raise KeyboardInterrupt
+        assert runner.with_suffix(".cancel").is_file()
+        if timed_out and len(waits) == 2:
+            raise subprocess.TimeoutExpired(command, timeout)
+        return 0
+
+    process = mock.Mock(wait=wait)
+    monkeypatch.setattr(dist_utils.subprocess, "Popen", lambda *args, **kwargs: nullcontext(process))
+    with pytest.raises(SystemExit) as exit_info:
+        dist_utils.run_ddp_command(command, str(runner))
+    assert exit_info.value.code == 130
+    assert waits == ([None, 3, None] if timed_out else [None, 3])
+    assert process.terminate.call_count == int(timed_out)
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_ddp_launcher_exits_quietly_for_requested_stop(monkeypatch, tmp_path, cancelled):
+    """只将已经请求停止的 torchrun 信号异常转换为退出码。"""
+    from torch.distributed import run
+    from torch.distributed.elastic.multiprocessing.api import SignalException
+
+    runner = tmp_path / "train.py"
+    if cancelled:
+        runner.with_suffix(".cancel").touch()
+    launcher = Path(dist_utils.__file__).with_name("_ddp_launcher.py")
+    monkeypatch.setattr(sys, "argv", [str(launcher), str(runner)])
+    error = SignalException("测试启动器停止", sigval=signal.SIGTERM)
+    monkeypatch.setattr(run, "main", mock.Mock(side_effect=error))
+
+    with pytest.raises(SystemExit if cancelled else SignalException) as exit_info:
+        runpy.run_path(str(launcher), run_name="__main__")
+    if cancelled:
+        assert exit_info.value.code == 130
 
 
 @pytest.mark.parametrize("device", [0, "0,1", [0, 1], "-1", "cpu"])

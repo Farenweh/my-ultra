@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
+import subprocess
 import sys
 import tempfile
+from _thread import interrupt_main
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event, Thread, current_thread, main_thread
 from typing import TYPE_CHECKING
 
+from . import LOGGER
 from .patches import torch_save
 from .torch_utils import TORCH_1_9
 
@@ -165,19 +170,78 @@ if __name__ == "__main__":
     sys.path = {sys.path!r}
 
     from ultralytics.utils import DEFAULT_CFG_DICT
+    from ultralytics.utils.dist import _run_ddp_worker
     from ultralytics.utils.patches import torch_load
 
-    state = torch_load({str(path)!r}, map_location="cpu")
+    def train():
+        state = torch_load({str(path)!r}, map_location="cpu")
 
-    cfg = DEFAULT_CFG_DICT.copy()
-    cfg.update(save_dir="", _ddp_source_data=state["source_data"])  # the workers train with the resolved local data
-    trainer = state["trainer"](cfg=cfg, overrides=state["args"], _callbacks=state["callbacks"])
-    trainer.model = state["model"]
-    trainer.train()
-    trainer._save_training_result({str(path.with_suffix('.result.pt'))!r})
+        cfg = DEFAULT_CFG_DICT.copy()
+        cfg.update(save_dir="", _ddp_source_data=state["source_data"])  # worker 使用本地数据，保留原始数据来源
+        trainer = state["trainer"](cfg=cfg, overrides=state["args"], _callbacks=state["callbacks"])
+        trainer.model = state["model"]
+        trainer.train()
+        trainer._save_training_result({str(path.with_suffix('.result.pt'))!r})
+
+    _run_ddp_worker({str(path.with_suffix('.cancel'))!r}, train)
 """
         )
     return Path(file.name)
+
+
+def _run_ddp_worker(cancel_file: str, train):
+    """中断训练 rank 的主线程，让其自行关闭数据加载和编译子进程。"""
+    cancelled = Path(cancel_file)
+    finished = Event()
+
+    def watch():
+        while not finished.wait(0.2):
+            if cancelled.exists():
+                if os.name == "posix":
+                    signal.pthread_kill(main_thread().ident, signal.SIGINT)
+                else:
+                    interrupt_main()
+                return
+
+    watcher = Thread(target=watch, daemon=True)
+    try:
+        if not cancelled.exists():
+            watcher.start()
+            try:
+                train()
+            finally:
+                finished.set()
+                watcher.join()
+    except (Exception, KeyboardInterrupt):
+        # 其他 rank 中止通信时，当前 rank 也可能通过设备异常退出。
+        if not cancelled.exists():
+            raise
+
+
+def run_ddp_command(command: list[str], runner: str) -> None:
+    """由父进程接收 Ctrl+C，等待 torchrun 回收所有 rank 后再退出。"""
+    with subprocess.Popen(command, start_new_session=os.name == "posix") as process:
+        try:
+            return_code = process.wait()
+        except KeyboardInterrupt:
+            previous_handler = None
+            if current_thread() is main_thread():
+                previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
+            try:
+                LOGGER.info("收到 Ctrl+C，正在停止分布式训练并回收进程…")
+                try:
+                    Path(runner).with_suffix(".cancel").touch()
+                    process.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired):
+                    LOGGER.warning("训练进程未能及时退出，交由 torchrun 终止剩余进程。")
+                    process.terminate()
+                    process.wait()
+            finally:
+                if previous_handler is not None:
+                    signal.signal(signal.SIGINT, previous_handler)
+            raise SystemExit(130) from None
+        if return_code:
+            raise subprocess.CalledProcessError(return_code, command)
 
 
 def build_torchrun_command(
@@ -188,14 +252,18 @@ def build_torchrun_command(
     nnodes: int = 1,
     node_rank: int = 0,
     master_addr: str | None = None,
+    managed_shutdown: bool = False,
 ) -> list[str]:
     """Build a torchrun command."""
     torchrun = Path(sys.executable).with_name("torchrun")
-    if TORCH_1_9 and torchrun.is_file() and os.access(torchrun, os.X_OK):
-        cmd = [str(torchrun), "--nproc_per_node", f"{nproc_per_node}"]
+    if TORCH_1_9 and managed_shutdown:
+        cmd = [sys.executable, str(Path(__file__).with_name("_ddp_launcher.py"))]
+    elif TORCH_1_9 and torchrun.is_file() and os.access(torchrun, os.X_OK):
+        cmd = [str(torchrun)]
     else:
         dist_cmd = "torch.distributed.run" if TORCH_1_9 else "torch.distributed.launch"
-        cmd = [sys.executable, "-m", dist_cmd, "--nproc_per_node", f"{nproc_per_node}"]
+        cmd = [sys.executable, "-m", dist_cmd]
+    cmd.extend(["--nproc_per_node", f"{nproc_per_node}"])
     if nnodes > 1:
         if not master_addr:
             raise ValueError("'master_addr' is required when nnodes > 1.")
@@ -230,6 +298,7 @@ def generate_k8s_ddp_command(trainer: BaseTrainer) -> tuple[list[str], str]:
         nnodes=config.nnodes,
         node_rank=config.node_rank,
         master_addr=config.master_addr,
+        managed_shutdown=True,
     )
     return cmd, str(file)
 
@@ -252,6 +321,7 @@ def generate_ddp_command(trainer: BaseTrainer) -> tuple[list[str], str]:
         runner=file,
         nproc_per_node=getattr(trainer, "local_world_size", trainer.world_size),
         master_port=port,
+        managed_shutdown=True,
     )
     return cmd, str(file)
 
@@ -292,3 +362,4 @@ def ddp_cleanup(
             path.with_suffix(".pt").unlink(missing_ok=True)
             path.with_suffix(".result.pt").unlink(missing_ok=True)
             path.with_suffix(".result.pt.tmp").unlink(missing_ok=True)
+            path.with_suffix(".cancel").unlink(missing_ok=True)
