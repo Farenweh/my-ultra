@@ -33,7 +33,7 @@ from ultralytics.cfg import _YOLO_CLI_COMMAND, get_cfg, get_save_dir
 from ultralytics.data.utils import check_cls_dataset, check_det_dataset, convert_ndjson_to_yolo_if_needed
 from ultralytics.engine.runtime import CallbackHost, ProgressLossReadback, initialize_distributed_runtime
 from ultralytics.nn.distill_model import DistillationModel
-from ultralytics.nn.tasks import load_checkpoint
+from ultralytics.nn.tasks import DETRDetectionModel, load_checkpoint
 from ultralytics.optim import MuSGD
 from ultralytics.utils import (
     DEFAULT_CFG,
@@ -416,7 +416,7 @@ class BaseTrainer(CallbackHost):
         override = os.getenv("ULTRALYTICS_DDP_FIND_UNUSED_PARAMETERS")
         if override is not None:
             return override == "1"
-        return model.__class__.__name__ != "RTDETRDetectionModel"
+        return not isinstance(model, DETRDetectionModel)
 
     @staticmethod
     def _resolve_ddp_gradient_as_bucket_view() -> bool:

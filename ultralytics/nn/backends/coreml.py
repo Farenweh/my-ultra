@@ -36,7 +36,9 @@ class CoreMLBackend(BaseBackend):
         # CPU_AND_NE needs macOS >= 13, so fall back to CPU_ONLY below that. CoreML inference is macOS-only.
         # Exception: RT-DETR loses FP16 accuracy and runs slower on the Neural Engine alone, so route it through ALL.
         meta = self.read_metadata(weight)
-        default_unit = ct.ComputeUnit.ALL if meta.get("head") == "RTDETRDecoder" else ct.ComputeUnit.CPU_AND_NE
+        default_unit = (
+            ct.ComputeUnit.ALL if meta.get("head") in {"RTDETRDecoder", "DEIMv2Decoder"} else ct.ComputeUnit.CPU_AND_NE
+        )
         try:
             self.model = ct.models.MLModel(weight, compute_units=default_unit)
             # Enable prefetch when Core ML is allowed to use an accelerator

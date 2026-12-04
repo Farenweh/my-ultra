@@ -112,6 +112,7 @@ from .transformer import (
     RoPEViT,
 )
 from .backbone import CRADIOv3, CRADIOv4, DINOv2, DINOv3ViT, PESpatial, SigLIP2So400M
+from .deimv2 import DEIMv2Decoder
 
 __all__ = (
     "AIFI",
@@ -122,6 +123,7 @@ __all__ = (
     "C3TR",
     "CBAM",
     "CIB",
+    "DEIMv2Decoder",
     "DFL",
     "DINOv2",
     "ELAN1",

@@ -82,7 +82,7 @@ def torch2litert(
     if (
         task in {"detect", "segment", "pose", "obb"}
         and not meta.get("end2end", False)
-        and meta.get("head") != "RTDETRDecoder"
+        and meta.get("head") not in {"RTDETRDecoder", "DEIMv2Decoder"}
     ):
         model = _NormalizeCoords(
             model, int(im.shape[2]), int(im.shape[3]), task, len(meta.get("names", {})), meta.get("kpt_shape")

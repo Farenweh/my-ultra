@@ -50,11 +50,16 @@ def _packed_cost_kernel(
     else:
         cls = -prob
 
-    left, right = x - w * 0.5, x + w * 0.5
-    top, bottom = y - h * 0.5, y + h * 0.5
     gt_dtype: tl.constexpr = targets.dtype.element_ty
     gx, gy = gx.to(tl.float32), gy.to(tl.float32)
     gw, gh = gw.to(tl.float32), gh.to(tl.float32)
+    l1 = (tl.abs(x - gx) + tl.abs(y - gy)) + (tl.abs(w - gw) + tl.abs(h - gh))
+
+    # L1 惩罚原始宽高，GIoU 按与 PyTorch 路径相同的非负宽高计算几何。
+    w, h = tl.maximum(w, 0.0), tl.maximum(h, 0.0)
+    gw, gh = tl.maximum(gw, 0.0), tl.maximum(gh, 0.0)
+    left, right = x - w * 0.5, x + w * 0.5
+    top, bottom = y - h * 0.5, y + h * 0.5
     gt_half_w = (gw * 0.5).to(gt_dtype).to(tl.float32)
     gt_half_h = (gh * 0.5).to(gt_dtype).to(tl.float32)
     gt_left = (gx - gt_half_w).to(gt_dtype).to(tl.float32)
@@ -70,7 +75,6 @@ def _packed_cost_kernel(
     ch = tl.maximum(bottom, gt_bottom) - tl.minimum(top, gt_top)
     enclosing = cw * ch + 1e-7
     giou_cost = 1.0 - (intersection / union - (enclosing - union) / enclosing)
-    l1 = (tl.abs(x - gx) + tl.abs(y - gy)) + (tl.abs(w - gw) + tl.abs(h - gh))
     cost = (cls * class_gain + l1 * bbox_gain) + giou_cost * giou_gain
     cost = tl.where(tl.abs(cost) < float("inf"), cost, 0.0)
     # 非法类别留给主机求解器报错，避免读取无效的设备地址。

@@ -8,7 +8,7 @@ from copy import deepcopy
 import numpy as np
 import torch
 
-from ultralytics.nn.tasks import RTDETRDetectionModel, SemanticSegmentationModel
+from ultralytics.nn.tasks import DETRDetectionModel, SemanticSegmentationModel
 from ultralytics.utils import DEFAULT_CFG, LOGGER, colorstr
 from ultralytics.utils.torch_utils import autocast, get_torch_device_backend, profile_ops, unwrap_model
 
@@ -105,7 +105,7 @@ def autobatch(
         batch_sizes = [b for b in batch_sizes if b <= dataset_size]
     ch = model.yaml.get("channels", 3)
     ops, m = model, unwrap_model(model)
-    if isinstance(m, (RTDETRDetectionModel, SemanticSegmentationModel)):  # profile the real loss, not the envelope
+    if isinstance(m, (DETRDetectionModel, SemanticSegmentationModel)):  # profile the real loss, not the envelope
         max_num_obj = 0
 
         def ops(x):  # num_denoising boxes per image fill the RT-DETR CDN queries, the zero image is the semantic mask

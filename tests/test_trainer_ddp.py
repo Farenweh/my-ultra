@@ -11,6 +11,7 @@ import torch.nn as nn
 import ultralytics.engine.npu_format as npu_format_module
 import ultralytics.engine.trainer as trainer_module
 import ultralytics.engine.validator as validator_module
+from tests.rtdetr_helpers import tiny_rtdetr
 from ultralytics.engine.trainer import BaseTrainer
 from ultralytics.engine.validator import BaseValidator
 from ultralytics.models.rtdetr.train import RTDETRTrainer
@@ -74,15 +75,6 @@ def test_progress_loss_readback_tracks_current_metrics(monkeypatch):
     reader.submit(losses)
     reader.submit({"总损失": torch.tensor(2.0)})
     assert tuple(reader.host.shape) == (1,) and events[-3:] == ["提交", "完成", "提交"]
-
-
-class RTDETRDetectionModel(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.linear = nn.Linear(4, 4)
-
-    def forward(self, x):
-        return self.linear(x)
 
 
 class DDPBufferModel(nn.Module):
@@ -334,7 +326,7 @@ def test_validator_ddp_unprefixed_device_uses_resolved_backend(monkeypatch):
 
 
 def test_resolve_ddp_find_unused_parameters_defaults_to_false_for_rtdetr():
-    assert BaseTrainer._resolve_ddp_find_unused_parameters(RTDETRDetectionModel()) is False
+    assert BaseTrainer._resolve_ddp_find_unused_parameters(tiny_rtdetr()) is False
 
 
 def test_resolve_ddp_find_unused_parameters_defaults_to_true_for_generic_model():
@@ -343,7 +335,7 @@ def test_resolve_ddp_find_unused_parameters_defaults_to_true_for_generic_model()
 
 def test_resolve_ddp_find_unused_parameters_env_override(monkeypatch):
     monkeypatch.setenv("ULTRALYTICS_DDP_FIND_UNUSED_PARAMETERS", "1")
-    assert BaseTrainer._resolve_ddp_find_unused_parameters(RTDETRDetectionModel()) is True
+    assert BaseTrainer._resolve_ddp_find_unused_parameters(tiny_rtdetr()) is True
 
     monkeypatch.setenv("ULTRALYTICS_DDP_FIND_UNUSED_PARAMETERS", "0")
     assert BaseTrainer._resolve_ddp_find_unused_parameters(nn.Linear(4, 4)) is False
@@ -353,7 +345,7 @@ def test_resolve_ddp_find_unused_parameters_env_override(monkeypatch):
     ("model", "compile", "expected_static_graph", "expected_find_unused"),
     [
         (nn.Linear(4, 4), False, False, True),
-        (RTDETRDetectionModel(), False, False, False),
+        (tiny_rtdetr(), False, False, False),
         (nn.Linear(4, 4), True, True, False),
     ],
 )
@@ -366,7 +358,7 @@ def test_setup_train_passes_ddp_graph_kwargs(monkeypatch, model, compile, expect
 
 def test_setup_train_rtdetr_compile_uses_dynamic_ddp_graph(monkeypatch):
     """实际 DDP 构造入口应采用 RT-DETR trainer 的动态训练图配置。"""
-    kwargs = _capture_ddp_kwargs(monkeypatch, RTDETRDetectionModel(), True, RTDETRTrainer)
+    kwargs = _capture_ddp_kwargs(monkeypatch, tiny_rtdetr(), True, RTDETRTrainer)
     assert kwargs["static_graph"] is False
     assert kwargs["find_unused_parameters"] is False
 

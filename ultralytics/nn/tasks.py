@@ -48,6 +48,7 @@ from ultralytics.nn.modules import (
     Conv,
     Conv2,
     ConvTranspose,
+    DEIMv2Decoder,
     Depth,
     Detect,
     DeformableTransformerEncoder,
@@ -1002,59 +1003,21 @@ class ClassificationModel(BaseModel):
         return v8ClassificationLoss(self)
 
 
-class RTDETRDetectionModel(DetectionModel):
-    """RTDETR (Real-Time DEtection TRansformer) Detection Model class.
+class DETRDetectionModel(DetectionModel):
+    """DETR 系列共用的类别迁移、目标整理和多尺度特征前向。"""
 
-    This class is responsible for constructing the RTDETR architecture, defining loss functions, and facilitating both
-    the training and inference processes. RTDETR is a transformer-based object detection model that extends from the
-    DetectionModel base class.
+    decoder_type: type[nn.Module]
 
-    Attributes:
-        nc (int): Number of classes for detection.
-        criterion (RTDETRDetectionLoss): Loss function for training.
-
-    Methods:
-        __init__: Initialize the RTDETRDetectionModel.
-        init_criterion: Initialize the loss criterion.
-        loss: Compute loss for training.
-        predict: Perform forward pass through the model.
-
-    Examples:
-        Initialize an RTDETR model
-        >>> model = RTDETRDetectionModel("rtdetr-l.yaml", ch=3, nc=80)
-        >>> results = model.predict(image_tensor)
-    """
-
-    def __init__(self, cfg="rtdetr-l.yaml", ch=3, nc=None, verbose=True, summary: bool = True, imgsz: int | list = 640):
-        """Initialize the RTDETRDetectionModel.
-
-        Args:
-            cfg (str | dict): Configuration file name or path.
-            ch (int): Number of input channels.
-            nc (int, optional): Number of classes.
-            verbose (bool): Print additional information during initialization.
-            summary (bool): Whether to print model summary after construction.
-            imgsz (int | list): Image size used for summary FLOPs calculation.
-        """
+    def __init__(self, cfg, ch=3, nc=None, verbose=True, summary: bool = True, imgsz: int | list = 640):
+        """在构建模型时核对显式选择的架构和解码器。"""
         super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose, summary=summary, imgsz=imgsz)
+        if type(self.model[-1]) is not self.decoder_type:
+            raise ValueError(
+                f"{type(self).__name__} 需要 {self.decoder_type.__name__}，实际为 {type(self.model[-1]).__name__}。"
+            )
 
     def _remap_cls_by_names(self, csd: dict[str, torch.Tensor], src_model: torch.nn.Module, verbose: bool = True):
-        """Remap RT-DETR decoder cls-head rows by class name.
-
-        Overrides BaseModel's YOLO-specific implementation: RT-DETR's classification tensors live under
-        `score_head` and `class_embed` inside `RTDETRDecoder` rather than `Detect.cv3`. All of them are
-        row-per-class, including the training-only `denoising_class_embed` embedding, so matched class rows
-        transfer even when source and target `nc` differ; any residual shape mismatch is dropped by
-        `intersect_dicts`.
-
-        Args:
-            csd (dict): Pretrained checkpoint state_dict (will be mutated).
-            src_model (torch.nn.Module): Pretrained module, used to read `.names`.
-            verbose (bool): Log mapping summary.
-
-        Returns:
-            (int): Number of cls tensors remapped (counted toward "Transferred" log line).
-        """
+        """按类别名迁移解码器分类层及去噪嵌入的权重行。"""
         src_names = getattr(src_model, "names", None)
         tgt_names = getattr(self, "names", None)
         if not (isinstance(src_names, dict) and isinstance(tgt_names, dict)):
@@ -1088,12 +1051,6 @@ class RTDETRDetectionModel(DetectionModel):
             LOGGER.info(f"Remapped {n_match}/{tgt_nc} decoder cls head rows from pretrained weights by class name")
         return remapped
 
-    def init_criterion(self):
-        """Initialize the loss criterion for the RTDETRDetectionModel."""
-        from ultralytics.models.utils.loss import RTDETRDetectionLoss
-
-        return RTDETRDetectionLoss(nc=self.nc, use_vfl=True)
-
     @staticmethod
     def _prepare_targets(batch):
         """在编译前向之外整理 GT 和 Python 分组信息，供前向及 loss 复用。"""
@@ -1109,66 +1066,8 @@ class RTDETRDetectionModel(DetectionModel):
             "gt_groups": gt_groups,
         }
 
-    def loss(self, batch, preds=None, targets=None):
-        """Compute the loss for the given batch of data.
-
-        Args:
-            batch (dict): Dictionary containing image and label data.
-            preds (tuple, optional): Precomputed model predictions.
-            targets (dict, optional): 编译前已整理的 GT；省略时按原有调用方式生成。
-
-        Returns:
-            loss (torch.Tensor): Total loss value.
-            loss_items (dict): Main three detached losses in a dict.
-        """
-        if getattr(self, "criterion", None) is None:
-            self.criterion = self.init_criterion()
-
-        img = batch["img"]
-        if targets is None:
-            targets = self._prepare_targets(batch)
-
-        if preds is None:
-            decoder_targets = targets
-            if img.device.type == "npu" and self.training and not getattr(self.criterion, "_use_legacy_loss", False):
-                from ultralytics.models.utils.loss import RTDETRDetectionLoss
-
-                if type(self.criterion) is RTDETRDetectionLoss:
-                    decoder_targets = dict(targets, _packed_dn_indices=True)
-            preds = self.predict(img, batch=decoder_targets)
-        dec_bboxes, dec_scores, enc_bboxes, enc_scores, dn_meta = preds if self.training else preds[1]
-        if dn_meta is None:
-            dn_bboxes, dn_scores = None, None
-        else:
-            dn_bboxes, dec_bboxes = torch.split(dec_bboxes, dn_meta["dn_num_split"], dim=2)
-            dn_scores, dec_scores = torch.split(dec_scores, dn_meta["dn_num_split"], dim=2)
-
-        dec_bboxes = torch.cat([enc_bboxes.unsqueeze(0), dec_bboxes])  # (7, bs, 300, 4)
-        dec_scores = torch.cat([enc_scores.unsqueeze(0), dec_scores])
-
-        loss = self.criterion(
-            (dec_bboxes, dec_scores), targets, dn_bboxes=dn_bboxes, dn_scores=dn_scores, dn_meta=dn_meta
-        )
-        # NOTE: There are like 12 losses in RTDETR, backward with all losses but only show the main three losses.
-        return sum(loss.values()), {
-            "giou_loss": loss["loss_giou"].detach(),
-            "cls_loss": loss["loss_class"].detach(),
-            "l1_loss": loss["loss_bbox"].detach(),
-        }
-
-    def predict(self, x, profile=False, batch=None, augment=False, embed=None):
-        """Perform a forward pass through the model.
-
-        Args:
-            x (torch.Tensor): The input tensor.
-            profile (bool): If True, profile the computation time for each layer.
-            batch (dict, optional): Ground truth targets passed to the decoder head for denoising during training.
-            augment (bool): Unused, accepted for API compatibility.
-            embed (list, optional): A list of layer indices to return embeddings from.
-
-        Returns:
-            (torch.Tensor | tuple): Decoder head output, or per-image embedding vectors if `embed` is given.
-        """
+    def predict(self, x, profile=False, batch=None, augment=False, embed=None, **decoder_kwargs):
+        """收集多尺度特征，将训练目标和显式请求的选项传给解码器。"""
         y, dt, embeddings = [], [], []  # outputs
         embed = frozenset(range(len(self.model))[i] for i in embed) if embed else {-1}
         max_idx = max(embed)
@@ -1190,8 +1089,86 @@ class RTDETRDetectionModel(DetectionModel):
             x = [y[head.f]]
         else:
             x = [x if j == -1 else y[j] for j in head.f]
-        x = head(x, batch)  # head inference
-        return x
+        return head(x, batch, **decoder_kwargs)
+
+
+class RTDETRDetectionModel(DETRDetectionModel):
+    """RT-DETR 的检测模型和去噪损失。"""
+
+    decoder_type = RTDETRDecoder
+
+    def __init__(self, cfg="rtdetr-l.yaml", ch=3, nc=None, verbose=True, summary: bool = True, imgsz: int | list = 640):
+        """使用 RT-DETR 默认配置或指定的模型配置。"""
+        super().__init__(cfg=cfg, ch=ch, nc=nc, verbose=verbose, summary=summary, imgsz=imgsz)
+
+    def init_criterion(self):
+        """创建 RT-DETR 检测损失。"""
+        from ultralytics.models.utils.loss import RTDETRDetectionLoss
+
+        return RTDETRDetectionLoss(nc=self.nc, use_vfl=True)
+
+    def loss(self, batch, preds=None, targets=None):
+        """计算常规查询和去噪查询的损失。"""
+        if getattr(self, "criterion", None) is None:
+            self.criterion = self.init_criterion()
+
+        img = batch["img"]
+        if targets is None:
+            targets = self._prepare_targets(batch)
+
+        if preds is None:
+            decoder_targets = targets
+            if img.device.type == "npu" and self.training and not getattr(self.criterion, "_use_legacy_loss", False):
+                from ultralytics.models.utils.loss import RTDETRDetectionLoss
+
+                if type(self.criterion) is RTDETRDetectionLoss:
+                    decoder_targets = dict(targets, _packed_dn_indices=True)
+            preds = self.predict(img, batch=decoder_targets)
+
+        dec_bboxes, dec_scores, enc_bboxes, enc_scores, dn_meta = preds if self.training else preds[1]
+        if dn_meta is None:
+            dn_bboxes, dn_scores = None, None
+        else:
+            dn_bboxes, dec_bboxes = torch.split(dec_bboxes, dn_meta["dn_num_split"], dim=2)
+            dn_scores, dec_scores = torch.split(dec_scores, dn_meta["dn_num_split"], dim=2)
+
+        dec_bboxes = torch.cat([enc_bboxes.unsqueeze(0), dec_bboxes])  # (7, bs, 300, 4)
+        dec_scores = torch.cat([enc_scores.unsqueeze(0), dec_scores])
+
+        loss = self.criterion(
+            (dec_bboxes, dec_scores), targets, dn_bboxes=dn_bboxes, dn_scores=dn_scores, dn_meta=dn_meta
+        )
+        # NOTE: There are like 12 losses in RTDETR, backward with all losses but only show the main three losses.
+        return sum(loss.values()), {
+            "giou_loss": loss["loss_giou"].detach(),
+            "cls_loss": loss["loss_class"].detach(),
+            "l1_loss": loss["loss_bbox"].detach(),
+        }
+
+
+class DEIMv2DetectionModel(DETRDetectionModel):
+    """DEIMv2 的检测模型和跨层分布监督。"""
+
+    decoder_type = DEIMv2Decoder
+
+    def init_criterion(self):
+        """使用解码器的边界距离尺度创建 DEIMv2 损失。"""
+        from ultralytics.models.utils.deimv2 import DEIMv2DetectionLoss
+
+        return DEIMv2DetectionLoss(reg_scale=self.model[-1].reg_scale)
+
+    def loss(self, batch, preds=None, targets=None, *, distributed_loss: bool | None = None):
+        """按解码器输出计算完整损失，验证时可显式选择跨进程归一化。"""
+        if getattr(self, "criterion", None) is None:
+            self.criterion = self.init_criterion()
+        if targets is None:
+            targets = self._prepare_targets(batch)
+        if preds is None:
+            preds = self.predict(batch["img"], batch=targets)
+        output = preds if self.training else preds[1]
+        distributed = self.training if distributed_loss is None else distributed_loss
+        losses = self.criterion(output, targets, self.model[-1].box_bins, distributed=distributed)
+        return sum(losses.values()), {name: value.detach() for name, value in losses.items()}
 
 
 class WorldModel(DetectionModel):
@@ -2405,7 +2382,7 @@ def parse_model(d, ch, verbose=True):
             patch_size = args[6] if len(args) > 6 else 4
             cstride = strides[f[0]] * (1 if patch_size is None else patch_size)
             args = [input_channels(f), *args]
-        elif m is RTDETRDecoder:  # special case, channels arg must be passed in index 1
+        elif m in {RTDETRDecoder, DEIMv2Decoder}:  # 检测解码器的第 2 个参数为输入通道列表。
             args.insert(1, input_channels(f))
         elif m is CBLinear:
             c2 = args[0]
@@ -2514,7 +2491,7 @@ def guess_model_task(model):
         m = cfg["head"][-1][-2].lower()  # output module name
         if m in {"classify", "classifier", "cls", "fc"}:
             return "classify"
-        if "detect" in m:
+        if "detect" in m or m in {"rtdetrdecoder", "deimv2decoder"}:
             return "detect"
         if "semanticsegment" in m:
             return "semantic"

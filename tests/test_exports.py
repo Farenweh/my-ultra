@@ -16,7 +16,7 @@ import torch
 
 from tests import SOURCE
 from tests.conftest import isolated_model_path
-from ultralytics import YOLO
+from ultralytics import RTDETR, YOLO
 from ultralytics.cfg import TASK2DATA, TASK2MODEL, TASKS, _handle_deprecation, get_cfg
 from ultralytics.engine.exporter import EXPORT_ENVS, Exporter, export_formats, validate_args
 from ultralytics.utils import (
@@ -456,7 +456,7 @@ def test_export_coreml_rtdetr():
     """Test RT-DETR export to CoreML format and check for errors."""
     stdout, stderr = io.StringIO(), io.StringIO()
     with redirect_stdout(stdout), redirect_stderr(stderr):
-        file = YOLO(WEIGHTS_DIR / "rtdetr-l.pt").export(format="coreml", imgsz=160)
+        file = RTDETR(WEIGHTS_DIR / "rtdetr-l.pt").export(format="coreml", imgsz=160)
         import coremltools as ct
 
         shape = ct.models.MLModel(str(file)).get_spec().description.output[0].type.multiArrayType.shape

@@ -87,6 +87,8 @@ class Model(torch.nn.Module):
         >>> model.export(format="onnx")
     """
 
+    cli_wrapper: str | None = None
+
     def __init__(
         self,
         model: str | Path | Model = "yolo26n.pt",
@@ -882,6 +884,9 @@ class Model(torch.nn.Module):
             from ultralytics.engine.trainer import MultiTrainer
 
             use_python_trainer = trainer is not None or self.callbacks != callbacks.get_default_callbacks()
+            if not use_python_trainer and self.cli_wrapper:
+                # 子进程沿用调用者选择的入口，权重文件可能只保存了通用检测模型。
+                args["wrapper"] = self.cli_wrapper
             self.trainer = MultiTrainer(
                 (trainer or self._smart_load("trainer")) if use_python_trainer else None,
                 args,

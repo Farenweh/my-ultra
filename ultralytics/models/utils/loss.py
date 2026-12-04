@@ -710,6 +710,29 @@ class DETRLoss(nn.Module):
             )
         return self._forward_group_batched(group_bboxes, group_scores, batch, postfix, layer_match_indices)
 
+    @staticmethod
+    def get_dn_match_indices(
+        dn_pos_idx: list[torch.Tensor], dn_num_group: int, dn_gt_idx: list[torch.Tensor]
+    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Get match indices for denoising.
+
+        Args:
+            dn_pos_idx (list[torch.Tensor]): List of tensors containing positive indices for denoising.
+            dn_num_group (int): Number of denoising groups.
+            dn_gt_idx (list[torch.Tensor]): Ground truth index each image's denoising queries reconstruct.
+
+        Returns:
+            (list[tuple[torch.Tensor, torch.Tensor]]): List of tuples containing matched indices for denoising.
+        """
+        dn_match_indices = []
+        for i, gt_idx in enumerate(dn_gt_idx):
+            gt_idx = gt_idx.repeat(dn_num_group)
+            assert len(dn_pos_idx[i]) == len(gt_idx), (
+                f"Expected the same length, but got {len(dn_pos_idx[i])} and {len(gt_idx)} respectively."
+            )
+            dn_match_indices.append((dn_pos_idx[i], gt_idx))
+        return dn_match_indices
+
 
 class RTDETRDetectionLoss(DETRLoss):
     """Real-Time DEtection TRansformer (RT-DETR) Detection Loss class that extends the DETRLoss.
@@ -775,26 +798,3 @@ class RTDETRDetectionLoss(DETRLoss):
         if getattr(self, "_use_legacy_loss", False):
             return self._forward_group_legacy(boxes, scores, batch, postfix="_dn", match_indices=matches)
         return self._forward_group_batched(boxes, scores, batch, "_dn", [matches] * len(boxes))
-
-    @staticmethod
-    def get_dn_match_indices(
-        dn_pos_idx: list[torch.Tensor], dn_num_group: int, dn_gt_idx: list[torch.Tensor]
-    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
-        """Get match indices for denoising.
-
-        Args:
-            dn_pos_idx (list[torch.Tensor]): List of tensors containing positive indices for denoising.
-            dn_num_group (int): Number of denoising groups.
-            dn_gt_idx (list[torch.Tensor]): Ground truth index each image's denoising queries reconstruct.
-
-        Returns:
-            (list[tuple[torch.Tensor, torch.Tensor]]): List of tuples containing matched indices for denoising.
-        """
-        dn_match_indices = []
-        for i, gt_idx in enumerate(dn_gt_idx):
-            gt_idx = gt_idx.repeat(dn_num_group)
-            assert len(dn_pos_idx[i]) == len(gt_idx), (
-                f"Expected the same length, but got {len(dn_pos_idx[i])} and {len(gt_idx)} respectively."
-            )
-            dn_match_indices.append((dn_pos_idx[i], gt_idx))
-        return dn_match_indices

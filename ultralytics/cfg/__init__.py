@@ -150,6 +150,7 @@ CLI_HELP_MSG = f"""
         Where   TASK (optional) is one of {list(TASKS)}
                 MODE (required) is one of {list(MODES)}
                 ARGS (optional) are any number of custom 'arg=value' pairs like 'imgsz=320' that override defaults.
+                    DETR 系列请指定 wrapper=rtdetr 或 wrapper=deimv2，并通过 model= 指定模型。
                     See all ARGS at https://docs.ultralytics.com/usage/cfg or with 'yolo cfg'
 
     1. Train a detection model for 10 epochs with an initial learning_rate of 0.01
@@ -1151,7 +1152,7 @@ def entrypoint(debug: str = "") -> None:
         "data": lambda: handle_yolo_data(args[1:]),
         "help": lambda: LOGGER.info(CLI_HELP_MSG),
     }
-    full_args_dict = {**DEFAULT_CFG_DICT, **dict.fromkeys((*TASKS, *MODES, *special))}
+    full_args_dict = {**DEFAULT_CFG_DICT, **dict.fromkeys((*TASKS, *MODES, *special, "wrapper"))}
 
     # Define common misuses of special commands, i.e. -h, -help, --help
     special.update({k[0]: v for k, v in special.items()})  # singular
@@ -1216,6 +1217,10 @@ def entrypoint(debug: str = "") -> None:
         fix = f" Run 'yolo {mode}'." if str(mode) in special else f" Use 'task={mode}'." if mode in TASKS else ""
         raise ValueError(f"Invalid 'mode={mode}'. Valid modes are {list(MODES)}.{fix}\n{CLI_HELP_MSG}")
 
+    wrapper = overrides.pop("wrapper", None)
+    if wrapper is not None and not overrides.get("model"):
+        raise ValueError("选择 DETR 包装器时请通过 model= 指定模型配置或权重。")
+
     # Task
     task = overrides.pop("task", None)
     if task:
@@ -1237,10 +1242,13 @@ def entrypoint(debug: str = "") -> None:
         LOGGER.warning(f"'model' argument is missing. Using default 'model={model}'.")
     overrides["model"] = model
     stem = Path(model).stem.lower()
-    if "rtdetr" in stem:  # guess architecture
-        from ultralytics import RTDETR
+    if wrapper is not None:
+        from ultralytics import DEIMv2, RTDETR
 
-        model = RTDETR(model)  # no task argument
+        wrappers = {cls.cli_wrapper: cls for cls in (RTDETR, DEIMv2)}
+        if str(wrapper).lower() not in wrappers or task not in {None, "detect"}:
+            raise ValueError("DETR 检测任务请显式使用 wrapper=rtdetr 或 wrapper=deimv2。")
+        model = wrappers[str(wrapper).lower()](model)
     elif "fastsam" in stem:
         from ultralytics import FastSAM
 

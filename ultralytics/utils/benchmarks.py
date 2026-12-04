@@ -50,10 +50,11 @@ from pathlib import Path
 import numpy as np
 import torch.cuda
 
-from ultralytics import RTDETR, YOLO, YOLOE, YOLOWorld
+from ultralytics import YOLO, YOLOE, YOLOWorld
 from ultralytics.cfg import TASK2DATA, TASK2METRIC
 from ultralytics.data.utils import check_det_dataset, convert_ndjson_to_yolo_if_needed
 from ultralytics.engine.exporter import export_formats
+from ultralytics.models.detr.model import DETR
 from ultralytics.nn.autobackend import AutoBackend
 from ultralytics.utils import (
     ARM64,
@@ -225,7 +226,7 @@ def benchmark(
                     verbose=False,
                     **kwargs,
                 )
-                exported_model = RTDETR(filename) if isinstance(model, RTDETR) else YOLO(filename, task=model.task)
+                exported_model = type(model)(filename) if isinstance(model, DETR) else YOLO(filename, task=model.task)
                 assert suffix in str(filename), "export failed"
             emoji = "❎"  # indicates export succeeded
 

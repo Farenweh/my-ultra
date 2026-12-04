@@ -87,8 +87,8 @@ def test_export(model: str, tmp_path: Path) -> None:
 def test_rtdetr(task: str = "detect", model: Path = WEIGHTS_DIR / "rtdetr-l.pt", data: str = "coco8.yaml") -> None:
     """Test the RTDETR functionality within Ultralytics for detection tasks using specified model and data."""
     # Add comma and spaces to test CLI arg cleanup.
-    run(f"yolo predict {task} model={model} source={ASSETS / 'bus.jpg'} imgsz=160 save")
-    run(f"yolo train {task} model={model} data={data} --imgsz= 160 epochs =1, cache = disk")
+    run(f"yolo predict {task} wrapper=rtdetr model={model} source={ASSETS / 'bus.jpg'} imgsz=160 save")
+    run(f"yolo train {task} wrapper=rtdetr model={model} data={data} --imgsz= 160 epochs =1, cache = disk")
 
 
 @pytest.mark.skipif(IS_RASPBERRYPI, reason="Edge devices not intended for heavy FastSAM tests")

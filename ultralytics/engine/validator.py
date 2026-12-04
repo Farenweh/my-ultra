@@ -359,12 +359,12 @@ class BaseValidator:
             with autocast(self.amp_enabled, device=self.device.type, dtype=self.amp_dtype):
                 # Inference
                 with dt[1]:
-                    preds = model(batch["img"], augment=augment)
+                    preds = self._forward_batch(model, batch, augment=augment)
 
                 # Loss
                 with dt[2]:
                     if self.training:
-                        for k, v in model.loss(batch, preds)[1].items():
+                        for k, v in self._batch_loss(model, batch, preds).items():
                             self.loss[k] += v
 
             # Postprocess
@@ -384,6 +384,7 @@ class BaseValidator:
 
             self.run_callbacks("on_val_batch_end")
 
+        loss_batch_count = self._loss_batch_count() if self.training else 0
         stats = {}
         distributed_speed = distributed_val_context.aggregate_speed(dt) if distributed_val_context is not None else None
         self.gather_stats()
@@ -404,7 +405,7 @@ class BaseValidator:
         if self.training:
             # Reduce sums and their batch count together: source-aligned shards can contain unequal tile counts.
             loss = torch.stack(
-                [*(v.reshape(()) for v in self.loss.values()), torch.tensor(len(self.dataloader), device=self.device)]
+                [*(v.reshape(()) for v in self.loss.values()), torch.tensor(loss_batch_count, device=self.device)]
             )
             if trainer.world_size > 1:
                 dist.reduce(loss, dst=0, op=dist.ReduceOp.SUM)
@@ -431,6 +432,18 @@ class BaseValidator:
             if self.args.plots or self.args.save_json:
                 LOGGER.info(f"Results saved to {colorstr('bold', self.save_dir)}")
             return stats
+
+    def _forward_batch(self, model, batch, *, augment=False):
+        """执行验证批次前向。"""
+        return model(batch["img"], augment=augment)
+
+    def _batch_loss(self, model, batch, preds):
+        """从验证前向的原始输出计算各项损失。"""
+        return model.loss(batch, preds)[1]
+
+    def _loss_batch_count(self) -> int:
+        """返回该进程参与验证损失归约的批次数。"""
+        return len(self.dataloader)
 
     def _prepare_training_model(self, trainer, source_model=None) -> tuple[torch.nn.Module, bool]:
         """Select a read-only FP32 training model or create an owned manual-precision validation copy."""

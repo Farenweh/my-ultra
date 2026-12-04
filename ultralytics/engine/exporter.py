@@ -1266,7 +1266,7 @@ class Exporter:
         opset = self.args.opset or best_onnx_opset(onnx)
         # nearest Upsample needs 9, NMS and depth align_corners Resize need 11, RT-DETR GridSample needs 16
         min_opset = {"classify": 7, "depth": 11}.get(self.model.task, 11 if self.args.nms else 9)
-        if self.metadata["head"] == "RTDETRDecoder":
+        if self.metadata["head"] in {"RTDETRDecoder", "DEIMv2Decoder"}:
             min_opset = 16
         assert opset >= min_opset, f"ONNX export requires opset>={min_opset} for this model, but got opset={opset}"
         LOGGER.info(f"\n{prefix} starting export with onnx {onnx.__version__} opset {opset}...")
@@ -1607,7 +1607,7 @@ class Exporter:
         )
         from ultralytics.utils.export.tensorflow import check_tf_requirements, onnx2saved_model
 
-        if self.metadata["head"] == "RTDETRDecoder":
+        if self.metadata["head"] in {"RTDETRDecoder", "DEIMv2Decoder"}:
             self.args.opset = self.args.opset or 19
             assert self.args.opset <= 19, "RTDETR TensorFlow export requires opset<=19"
         cuda = self.device.type == "cuda" and not rocm_is_available()  # TensorFlow and onnxruntime-gpu are CUDA-only
@@ -1714,7 +1714,7 @@ class Exporter:
     def _head_scope(self) -> str | None:
         """Return the ONNX node-name scope of the model head, or None when it has no per-level head convs to cut at."""
         # Foreign models such as YOLO-NAS have no layer list and RT-DETR has no per-level head convs
-        if hasattr(self.model, "model") and self.metadata["head"] != "RTDETRDecoder":
+        if hasattr(self.model, "model") and self.metadata["head"] not in {"RTDETRDecoder", "DEIMv2Decoder"}:
             return f"/model.{len(self.model.model) - 1}/"
 
     @try_export

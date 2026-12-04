@@ -215,7 +215,7 @@ def test_packed_assignment_without_native_extension(monkeypatch, backend):
      (torch.bfloat16, torch.float16, torch.float32, 3.0)],
 )
 def test_packed_cost_preserves_independent_precision(monkeypatch, box_type, score_type, target_type, gamma):
-    """按标注自己的精度舍入几何项，非平方 Focal 指数与本机参考路径逐位一致。"""
+    """独立精度、反向框与非平方 Focal 指数均与参考路径逐位一致。"""
     from ultralytics.models.utils import npu_matching
 
     device = torch.device("npu", torch.npu.current_device())
@@ -227,6 +227,8 @@ def test_packed_cost_preserves_independent_precision(monkeypatch, box_type, scor
     scores = torch.randn(2, 3, 9, 5, generator=gen).to(device, score_type)
     targets = torch.rand(sum(groups), 4, generator=gen).to(device, target_type)
     labels = torch.randint(5, (sum(groups),), generator=gen).to(device)
+    boxes[0, 1, 0] = boxes.new_tensor([0.5, 0.5, -0.2, -0.2])
+    targets[0] = targets.new_tensor([0.5, 0.5, 0.03, 0.03])
     old_cost = []
     matcher = HungarianMatcher(gamma=gamma, alpha=0.33)
 
