@@ -77,7 +77,7 @@ class PoseTrainer(yolo.detect.DetectionTrainer):
                 nc=self.data["nc"],
                 ch=self.data["channels"],
                 data_kpt_shape=self.data["kpt_shape"],
-                verbose=verbose and RANK == -1,
+                verbose=verbose and RANK in {-1, 0},
                 summary=False,
             )
         )

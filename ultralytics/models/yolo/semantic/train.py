@@ -59,7 +59,7 @@ class SemanticSegmentationTrainer(DetectionTrainer):
         """
         model = self.set_model_names_for_load(
             SemanticSegmentationModel(
-                cfg, nc=self.data["nc"], ch=self.data["channels"], verbose=verbose and RANK == -1, summary=False
+                cfg, nc=self.data["nc"], ch=self.data["channels"], verbose=verbose and RANK in {-1, 0}, summary=False
             )
         )
         if weights:

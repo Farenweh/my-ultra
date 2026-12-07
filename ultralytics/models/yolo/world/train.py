@@ -86,7 +86,7 @@ class WorldTrainer(DetectionTrainer):
             cfg["yaml_file"] if isinstance(cfg, dict) else cfg,
             ch=self.data["channels"],
             nc=min(self.data["nc"], 80),
-            verbose=verbose and RANK == -1,
+            verbose=verbose and RANK in {-1, 0},
             summary=False,
         )
         if weights:

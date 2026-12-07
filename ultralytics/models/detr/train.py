@@ -24,7 +24,7 @@ class DETRTrainer(DetectionTrainer):
         """按具体训练器声明的模型类型构造网络，再迁移匹配的类别权重。"""
         model = self.set_model_names_for_load(
             self.model_class(
-                cfg, nc=self.data["nc"], ch=self.data["channels"], verbose=verbose and RANK == -1, summary=False
+                cfg, nc=self.data["nc"], ch=self.data["channels"], verbose=verbose and RANK in {-1, 0}, summary=False
             )
         )
         if weights is not None:
