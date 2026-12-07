@@ -802,7 +802,7 @@ class DeformableTransformerEncoder(nn.Module):
 
 
 class DeformableQueryFeatureDecoderLayer(nn.Module):
-    """对高分辨率查询依次执行可变形自注意力、交叉注意力和前馈网络。"""
+    """对查询网格依次执行可变形自注意力、交叉注意力和前馈网络。"""
 
     def __init__(
         self,
@@ -834,7 +834,7 @@ class DeformableQueryFeatureDecoderLayer(nn.Module):
         reference_points: torch.Tensor,
         query_pos: torch.Tensor,
     ) -> torch.Tensor:
-        """在同一归一化图像坐标系中查询 1/4 和 1/16 特征。"""
+        """在同一归一化图像坐标系中读取查询特征图和记忆特征图。"""
         attended = self.self_attn(query + query_pos, reference_points, query, [query_shape])
         query = self.norm1(query + self.dropout1(attended))
         attended = self.cross_attn(query + query_pos, reference_points, memory, [memory_shape])
@@ -844,7 +844,7 @@ class DeformableQueryFeatureDecoderLayer(nn.Module):
 
 
 class DeformableQueryFeatureDecoder(nn.Module):
-    """从原图 patch 查询 DINOv3 特征，返回可供检测头使用的 1/4 特征图。"""
+    """用原图 patch 或已有特征图作为查询，输出与查询网格同分辨率的特征图。"""
 
     def __init__(
         self,
@@ -855,18 +855,21 @@ class DeformableQueryFeatureDecoder(nn.Module):
         d_ffn: int = 1024,
         dropout: float = 0.0,
         n_points: int = 4,
-        patch_size: int = 4,
+        patch_size: int | None = 4,
     ):
         super().__init__()
         if len(ch) != 2:
-            raise ValueError(f"查询特征解码器需要[原图, DINOv3特征]两路输入，实际得到{len(ch)}路。")
+            raise ValueError(f"查询特征解码器需要[查询输入, 记忆特征图]两路输入，实际得到{len(ch)}路。")
         if hidden_dim % n_heads or hidden_dim % 4:
             raise ValueError("查询特征维度必须同时能被注意力头数和4整除。")
-        if num_layers < 1 or patch_size < 1 or 16 % patch_size:
-            raise ValueError("解码层数必须大于0，patch size必须是16的正因数。")
+        if num_layers < 1 or (patch_size is not None and (patch_size < 1 or 16 % patch_size)):
+            raise ValueError("解码层数必须大于0。原图查询模式的 patch size 必须是16的正因数。")
         self.hidden_dim = hidden_dim
         self.patch_size = patch_size
-        self.patch_embed = nn.Conv2d(ch[0], hidden_dim, patch_size, stride=patch_size)
+        if patch_size is None:
+            self.patch_embed = nn.Identity() if ch[0] == hidden_dim else nn.Conv2d(ch[0], hidden_dim, 1)
+        else:
+            self.patch_embed = nn.Conv2d(ch[0], hidden_dim, patch_size, stride=patch_size)
         self.memory_proj = nn.Sequential(
             nn.Conv2d(ch[1], hidden_dim, 1, bias=False), nn.BatchNorm2d(hidden_dim)
         )
@@ -921,19 +924,20 @@ class DeformableQueryFeatureDecoder(nn.Module):
         return torch.cat((x.sin(), x.cos(), y.sin(), y.cos()), dim=-1).to(dtype=reference_points.dtype)
 
     def forward(self, x: list[torch.Tensor]) -> torch.Tensor:
-        """接收原图和 C3k2 特征，返回 1/4 特征图。"""
+        """按输入的查询网格解码，patch_size 为 None 时直接使用已有特征图。"""
         if not isinstance(x, (list, tuple)) or len(x) != 2:
-            raise ValueError("查询特征解码器需要[原图, DINOv3特征]两路输入。")
-        image, memory_map = x
-        if image.shape[-2] % 16 or image.shape[-1] % 16:
-            raise ValueError("原图高宽须为16的倍数，以便对齐DINOv3特征。")
-        query_map = self.patch_embed(image)
-        memory_map = self.memory_proj(memory_map)
+            raise ValueError("查询特征解码器需要[查询输入, 记忆特征图]两路输入。")
+        query_input, memory_input = x
+        if self.patch_size is not None:
+            height, width = query_input.shape[-2:]
+            if height % 16 or width % 16:
+                raise ValueError("原图高宽须为16的倍数，以便对齐DINOv3特征。")
+            if memory_input.shape[-2:] != (height // 16, width // 16):
+                raise ValueError("原图patch特征与DINOv3 stride=16特征尺寸未对齐。")
+        query_map = self.patch_embed(query_input)
+        memory_map = self.memory_proj(memory_input)
         batch, _, query_h, query_w = query_map.shape
         memory_h, memory_w = memory_map.shape[-2:]
-        ratio = 16 // self.patch_size
-        if (query_h, query_w) != (memory_h * ratio, memory_w * ratio):
-            raise ValueError("原图patch特征与DINOv3 stride=16特征尺寸未对齐。")
         query = query_map.flatten(2).transpose(1, 2)
         memory = memory_map.flatten(2).transpose(1, 2)
         reference_points, query_pos = self._query_geometry(query_h, query_w, query)

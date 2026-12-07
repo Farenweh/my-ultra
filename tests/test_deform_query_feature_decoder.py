@@ -41,6 +41,37 @@ def test_query_feature_decoder_defaults_and_misaligned_input():
         small_decoder([torch.randn(2, 3, 33, 48), torch.randn(2, 16, 2, 3)])
 
 
+@pytest.mark.parametrize("query_hw,memory_hw", [((8, 12), (2, 3)), ((2, 3), (4, 6))])
+def test_feature_queries_can_use_coarser_or_finer_memory(query_hw, memory_hw):
+    """特征输入直接作为查询网格，并可反向更新两个不同尺度的输入。"""
+    decoder = DeformableQueryFeatureDecoder([32, 16], 32, 2, 4, 64, n_points=2, patch_size=None)
+    query = torch.randn(2, 32, *query_hw, requires_grad=True)
+    memory = torch.randn(2, 16, *memory_hw, requires_grad=True)
+    assert isinstance(decoder.patch_embed, torch.nn.Identity)
+    output = decoder([query, memory])
+    assert output.shape == query.shape
+    output[:, 0].square().mean().backward()
+    for feature in (query, memory):
+        assert feature.grad is not None and feature.grad.isfinite().all() and feature.grad.abs().sum() > 0
+
+
+def test_pooled_query_sets_the_output_stride():
+    """P5 的输出步长跟随平均池化后的查询，即使 P4 记忆图分辨率更高。"""
+    cfg = {
+        "nc": 2,
+        "backbone": [[-1, 1, "Conv", [16, 3, 2]], [-1, 1, "nn.AvgPool2d", [2, 2]]],
+        "head": [
+            [[1, 0], 1, "DeformableQueryFeatureDecoder", [16, 1, 4, 32, 0.0, 2, None]],
+            [[2], 1, "RTDETRDecoder", ["nc", 16, 8, 2, 4, 1, 32]],
+        ],
+    }
+    model = RTDETRDetectionModel(cfg, verbose=False, summary=False).eval()
+    assert model.stride.tolist() == [4.0]
+    with torch.no_grad():
+        predictions, _ = model(torch.randn(1, 3, 32, 48))
+    assert predictions.shape == (1, 8, 6)
+
+
 def test_query_geometry_inference_then_training_and_migration():
     """推理缓存能安全参与反向，精度和尺寸变化不会复用旧网格。"""
     decoder = DeformableQueryFeatureDecoder([3, 12], 32, 1, 4, 64, 0.0, 2, 4).eval()

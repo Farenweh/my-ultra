@@ -2314,6 +2314,8 @@ def parse_model(d, ch, verbose=True):
             return stride_arg(args[2]) if len(args) > 2 else 1
         if m is SCDown:
             return stride_arg(args[2]) if len(args) > 2 else 1
+        if m is torch.nn.AvgPool2d:
+            return stride_arg(args[1] if len(args) > 1 and args[1] is not None else args[0])
         return 1
 
     for i, (f, n, m, args) in enumerate(d["backbone"] + d["head"]):  # from, number, module, args
@@ -2398,10 +2400,10 @@ def parse_model(d, ch, verbose=True):
             c2 = [hidden_dim] * len(input_ch)
         elif m is DeformableQueryFeatureDecoder:
             if not isinstance(f, list) or len(f) != 2:
-                raise ValueError("查询特征解码器的from必须依次指定原图和DINOv3特征两路。")
+                raise ValueError("查询特征解码器的 from 必须依次指定查询输入和记忆特征图。")
             c2 = args[0] if args else 256
             patch_size = args[6] if len(args) > 6 else 4
-            cstride = strides[f[0]] * patch_size
+            cstride = strides[f[0]] * (1 if patch_size is None else patch_size)
             args = [input_channels(f), *args]
         elif m is RTDETRDecoder:  # special case, channels arg must be passed in index 1
             args.insert(1, input_channels(f))
