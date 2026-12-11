@@ -92,6 +92,7 @@ def _trainer(tmp_path):
     trainer.model.args = {"task": "classify"}
     trainer.ema = None
     trainer.args = SimpleNamespace(task="classify", model="source.yaml")
+    trainer.source_data = None
     trainer.metrics = {"指标": 1.0}
     trainer.validator = None
     trainer.best, trainer.last = tmp_path / "best.pt", tmp_path / "last.pt"
@@ -124,6 +125,7 @@ def test_ddp_runner_publishes_and_cleans_training_result(tmp_path):
     trainer.callbacks = {}
     runner = generate_ddp_file(trainer)
     content = runner.read_text()
+    compile(content, str(runner), "exec")
     assert "_save_training_result" in content
     result_path = runner.with_suffix(".result.pt")
     trainer._save_training_result(result_path)
@@ -173,13 +175,13 @@ def test_ddp_parent_receives_result_before_cleanup(tmp_path, monkeypatch):
         child.model.weight.fill_(2.0)
     paths = []
 
-    def run(command, check):
-        path = Path(command[-1]).with_suffix(".result.pt")
+    def run(_command, file):
+        path = Path(file).with_suffix(".result.pt")
         paths.append(path)
         child._save_training_result(path)
 
     monkeypatch.setattr(trainer_module, "RANK", -1)
-    monkeypatch.setattr(trainer_module.subprocess, "run", run)
+    monkeypatch.setattr(trainer_module, "run_ddp_command", run)
     parent.train()
     result = parent._get_training_result()
     torch.testing.assert_close(result["model"].weight, child.model.weight)

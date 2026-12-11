@@ -930,7 +930,7 @@ class COCODetectionDataset(YOLODataset):
 
             if full_verify:
                 try:
-                    _, shape = check_image(str(im_file))
+                    actual_h, actual_w = check_image(str(im_file))
                 except Exception:
                     mismatched_rows.append(
                         {
@@ -947,7 +947,6 @@ class COCODetectionDataset(YOLODataset):
                         }
                     )
                     continue
-                actual_h, actual_w = shape
                 if (actual_h, actual_w) != (h, w):
                     mismatched_rows.append(
                         {

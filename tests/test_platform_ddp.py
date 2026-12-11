@@ -272,7 +272,7 @@ def test_detection_validator_reduces_confusion_matrix_as_float32(monkeypatch):
     validator = object.__new__(detect_val.DetectionValidator)
     validator.args = SimpleNamespace(plots=True, tile=False)
     validator.device = torch.device("cpu")
-    validator.metrics = SimpleNamespace(stats={"tp": []}, box=None, clear_stats=lambda: None)
+    validator.metrics = detect_val.DetMetrics()
     validator.jdict = []
     validator.gdict = {}
     validator.build_gdict = False
