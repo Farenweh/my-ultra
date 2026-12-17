@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch import nn
 
-from ultralytics.nn.modules import DINOv2, DINOv3ViT, backbone
+from ultralytics.nn.modules import DINOv2, DINOv3ViT, TorchVision, backbone
 from ultralytics.nn.tasks import DetectionModel, load_checkpoint
 
 
@@ -24,9 +24,19 @@ class _EchoViT(nn.Module):
 
 @pytest.fixture
 def fake_backbones(monkeypatch):
+    import torchvision
+
     monkeypatch.setattr(backbone, "dinov2_vits14", _EchoViT)
     monkeypatch.setattr(backbone, "dinov3_vits16", _EchoViT)
     monkeypatch.setattr(backbone, "dinov3_vitl16", _EchoViT)
+
+    def factory(*args, **kwargs):
+        return nn.Sequential(nn.Identity())
+
+    if hasattr(torchvision.models, "get_model"):
+        monkeypatch.setattr(torchvision.models, "get_model", factory)
+    else:
+        monkeypatch.setattr(torchvision.models, "resnet18", factory)
 
 
 def _imagenet(x):
@@ -60,9 +70,18 @@ def test_dinov3_satellite_statistics(fake_backbones):
     torch.testing.assert_close(model(x), (x - mean) / std)
 
 
+def test_torchvision_preserves_split_input_and_untrained_model(fake_backbones):
+    x = torch.rand(1, 3, 32, 48)
+    raw, features = TorchVision("resnet18", truncate=0, split=True)(x)
+    assert raw is x
+    torch.testing.assert_close(features, _imagenet(x))
+    torch.testing.assert_close(TorchVision("resnet18", weights=None, truncate=0)(x), x)
+    torch.testing.assert_close(TorchVision("resnet18", normalize=False, truncate=0)(x), x)
+
+
 @pytest.mark.parametrize(
     ("name", "args"),
-    [("DINOv2", ["s"]), ("DINOv3ViT", ["s", True, 2])],
+    [("DINOv2", ["s"]), ("DINOv3ViT", ["s", True, 2]), ("TorchVision", [3, "resnet18", "DEFAULT", True, 0])],
 )
 def test_backbone_checkpoint_inference_and_rebuild(fake_backbones, tmp_path, name, args):
     cfg = {

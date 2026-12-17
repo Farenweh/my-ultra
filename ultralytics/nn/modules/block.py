@@ -16,6 +16,7 @@ from ultralytics.utils.torch_utils import fuse_conv_and_bn
 
 from .conv import Conv, DWConv, GhostConv, LightConv, RepConv, autopad
 from .transformer import TransformerBlock
+from .utils import RGBNormalize
 
 
 __all__ = (
@@ -1628,13 +1629,20 @@ class TorchVision(nn.Module):
         truncate (int, optional): Number of layers to truncate from the end if `unwrap` is True. Default is 2.
         split (bool, optional): Return the input and the outputs of all child modules as a list if `unwrap` is True.
             Default is False.
+        normalize (bool): 是否按预训练权重的均值和标准差处理 [0, 1] RGB 输入。
 
     Attributes:
         m (nn.Module): The loaded torchvision model, possibly truncated and unwrapped.
     """
 
     def __init__(
-        self, model: str, weights: str = "DEFAULT", unwrap: bool = True, truncate: int = 2, split: bool = False
+        self,
+        model: str,
+        weights: str | bool | None = "DEFAULT",
+        unwrap: bool = True,
+        truncate: int = 2,
+        split: bool = False,
+        normalize: bool = True,
     ):
         """Load the model and weights from torchvision.
 
@@ -1644,14 +1652,24 @@ class TorchVision(nn.Module):
             unwrap (bool): Whether to unwrap the model.
             truncate (int): Number of layers to truncate.
             split (bool): Whether to split the output.
+            normalize (bool): 已由调用方标准化时应设为 False。
         """
         import torchvision  # scope for faster 'import ultralytics'
 
         super().__init__()
+        self.input_norm = nn.Identity()
         if hasattr(torchvision.models, "get_model"):
             self.m = torchvision.models.get_model(model, weights=weights)
+            if normalize and weights:
+                # 只采用权重声明的通道统计量，保留检测器的输入分辨率和几何增强。
+                selected = "DEFAULT" if weights is True or weights == "legacy" else weights
+                preset = torchvision.models.get_model_weights(model).verify(selected).transforms()
+                if hasattr(preset, "mean") and hasattr(preset, "std"):
+                    self.input_norm = RGBNormalize(preset.mean, preset.std)
         else:
             self.m = torchvision.models.__dict__[model](pretrained=bool(weights))
+            if normalize and weights:
+                self.input_norm = RGBNormalize()
         if unwrap:
             layers = list(self.m.children())
             if isinstance(layers[0], nn.Sequential):  # Second-level for some models like EfficientNet, Swin
@@ -1672,11 +1690,14 @@ class TorchVision(nn.Module):
             (torch.Tensor | list[torch.Tensor]): Output tensor, or if `split` is True, a list containing the input
                 followed by the output of each child module.
         """
-        if self.split:
-            y = [x]
-            y.extend(m(y[-1]) for m in self.m)
-        else:
-            y = self.m(x)
+        # 只处理 BCHW 图像，保留视频等其他类型输入的原有行为。
+        features = self.input_norm(x) if x.ndim == 4 else x
+        if not self.split:
+            return self.m(features)
+        y = [x]  # 第 0 项始终保留调用者传入的原图。
+        for m in self.m:
+            features = m(features)
+            y.append(features)
         return y
 
 

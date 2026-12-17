@@ -25,5 +25,6 @@
 | [DINOv2](https://github.com/facebookresearch/dinov2/blob/main/dinov2/data/transforms.py) 和 [DINOv3 LVD-1689M](https://github.com/facebookresearch/dinov3#image-transforms) | ImageNet 标准化，RGB 均值为 `(0.485, 0.456, 0.406)`，标准差为 `(0.229, 0.224, 0.225)` |
 | [SigLIP2](https://huggingface.co/google/siglip2-so400m-patch16-naflex/blob/main/preprocessor_config.json) 和 [PE-Spatial](https://github.com/facebookresearch/perception_models/blob/main/core/vision_encoder/transforms.py) | `2 * x - 1`，映射到 `[-1, 1]` |
 | [C-RADIOv3 和 v4](https://github.com/NVlabs/RADIO) | 从 checkpoint 的 `input_conditioner` 加载均值和标准差，随机初始化时使用 OpenAI CLIP 的统计量 |
+| TorchVision 图像分类骨干 | 使用所选权重声明的均值和标准差，如 [ResNet18 DEFAULT](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html) 使用 ImageNet 统计量。`weights=None` 时不变换 |
 
-直接调用 DINO 包装层时，如果上游已经按相应权重的要求完成标准化，可显式设置 `normalize=False` 避免重复处理。
+直接调用 DINO 或 TorchVision 包装层时，如果上游已经按相应权重的要求完成标准化，可显式设置 `normalize=False` 避免重复处理。
